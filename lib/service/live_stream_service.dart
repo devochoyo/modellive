@@ -187,7 +187,13 @@ class LiveStreamService {
       serverUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
-          .setAuth({'token': token})
+          .setAuthFn((callback) async {
+            String? fresh;
+            try {
+              fresh = await ApiService.getFreshAccessToken();
+            } catch (_) {}
+            callback({'token': fresh ?? token});
+          })
           .disableAutoConnect()
           .build(),
     );

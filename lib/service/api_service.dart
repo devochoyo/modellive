@@ -96,6 +96,35 @@ class ApiService {
     await get('/users/me');
   }
 
+  // True when the access token has expired or will within [margin].
+  // An unreadable token counts as expired so it gets renewed.
+  static bool _tokenExpiresWithin(String token, Duration margin) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return true;
+      final payload = utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
+      final exp = (jsonDecode(payload) as Map<String, dynamic>)['exp'];
+      if (exp is! num) return true;
+      final expiry =
+          DateTime.fromMillisecondsSinceEpoch((exp * 1000).toInt(), isUtc: true);
+      return DateTime.now().toUtc().add(margin).isAfter(expiry);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // Returns an access token that is good for at least the next minute,
+  // renewing it first if needed. Sockets call this every time they connect or
+  // reconnect, so they never send an old token.
+  static Future<String?> getFreshAccessToken() async {
+    var token = await getAccessToken();
+    if (token == null || _tokenExpiresWithin(token, const Duration(seconds: 60))) {
+      await _tryRefresh();
+      token = await getAccessToken();
+    }
+    return token;
+  }
+
   // ---------- Token storage (encrypted by the phone's secure storage) ----------
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
