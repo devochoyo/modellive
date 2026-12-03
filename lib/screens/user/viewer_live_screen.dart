@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../model/comment_model.dart';
 import '../../model/live_stream_model.dart';
 import '../../model/participant_model.dart';
+import '../../model/user_model.dart';
 import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/follow_service.dart';
@@ -13,6 +14,7 @@ import '../../service/profile_service.dart';
 import '../../service/user_service.dart';
 import '../../service/videosdk_service.dart';
 import '../../widget/common_widgets.dart';
+import '../../widget/live_user_widgets.dart';
 import '../colors.dart';
 
 // Watch a live stream. Open it with:
@@ -45,7 +47,8 @@ class ViewerLiveScreen extends StatefulWidget {
   State<ViewerLiveScreen> createState() => _ViewerLiveScreenState();
 }
 
-class _ViewerLiveScreenState extends State<ViewerLiveScreen> {
+class _ViewerLiveScreenState extends State<ViewerLiveScreen>
+    with WidgetsBindingObserver {
   final List<LiveStreamModel> _streams = [];
   final PageController _pageController = PageController();
   final TextEditingController _commentController = TextEditingController();
@@ -89,6 +92,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.stream != null) _streams.add(widget.stream!);
     _paused = widget.embedded && !widget.active;
     VideoSdkService.onParticipantsChanged = _redraw;
@@ -203,6 +207,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _emptyTimer?.cancel();
     VideoSdkService.onParticipantsChanged = null;
     VideoSdkService.onStreamChanged = null;
@@ -214,6 +219,19 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen> {
         .then((_) => _leaveCurrent())
         .whenComplete(() => LiveStreamService.disconnectSocket());
     super.dispose();
+  }
+
+  // A guest's camera stops in the background: switch it back on.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        (_role == 'guest' || _role == 'host')) {
+      VideoSdkService.recoverAfterResume().then((_) => _redraw());
+    }
+  }
+
+  void _openCommenter(UserModel user) {
+    showLiveUserSheet(context, user: user, myId: _myId);
   }
 
   // ---------- Small helpers ----------
@@ -956,7 +974,8 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen> {
             right: 76,
             bottom: 10,
             height: 150,
-            child: LiveCommentList(comments: _comments),
+            child: LiveCommentList(
+                comments: _comments, onTapUser: _openCommenter),
           ),
           Positioned(right: 10, bottom: 10, child: _buildActions()),
           // Flower gifts floating up (from the real socket events).

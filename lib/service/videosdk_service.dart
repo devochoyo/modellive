@@ -101,7 +101,7 @@ class VideoSdkService {
       return true;
     } catch (e, st) {
       Diagnostics.log('PERM', 'permission request threw: $e\n$st');
-      permissionProblem = 'Could not check the permissions: $e';
+      permissionProblem = 'Could not check the permissions. Please try again.';
       return false;
     }
   }
@@ -123,7 +123,7 @@ class VideoSdkService {
       return false;
     } catch (e) {
       Diagnostics.log('PERM', 'bluetooth request threw: $e');
-      permissionProblem = 'Could not check the permissions: $e';
+      permissionProblem = 'Could not check the permissions. Please try again.';
       return false;
     }
   }
@@ -179,7 +179,7 @@ class VideoSdkService {
     } catch (e, st) {
       Diagnostics.log('VIDEO', 'STEP A FAILED (createRoom): $e\n$st');
       _resetState();
-      throw Exception('Could not create the video room: $e');
+      throw Exception('Could not start the video. Please try again.');
     }
 
     _room = room;
@@ -204,12 +204,12 @@ class VideoSdkService {
       if (!_joinedEventSeen) _joinWatchdog = Timer(const Duration(seconds: 20), () {
         Diagnostics.log('VIDEO',
             'WARNING: roomJoined event NOT received 20 seconds after join()');
-        onError?.call('The live is taking too long to connect.');
+        onError?.call('The live is taking too long to connect. Please check your internet.');
       });
     } catch (e, st) {
       Diagnostics.log('VIDEO', 'STEP B FAILED (room.join): $e\n$st');
       _resetState();
-      throw Exception('Could not join the video room: $e');
+      throw Exception('Could not connect the video. Please try again.');
     }
   }
 
@@ -341,6 +341,32 @@ class VideoSdkService {
     _isCameraOn = true;
   }
 
+  // Android switches the camera off when the app goes to the background and
+  // does not switch it back on by itself. Call this when the app returns.
+  static Future<void> recoverAfterResume() async {
+    final room = _room;
+    if (room == null || !canPublish) return;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        await room.disableCam();
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      try {
+        await room.enableCam();
+        _isCameraOn = true;
+        break;
+      } catch (e) {
+        Diagnostics.log('CAMERA', 'recover attempt $attempt failed: $e');
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      }
+    }
+    try {
+      await room.unmuteMic();
+      _isMicOn = true;
+    } catch (_) {}
+    onParticipantsChanged?.call();
+  }
+
   static Future<void> disableCamera() async {
     final room = _checkInRoom();
     await room.disableCam();
@@ -441,7 +467,7 @@ class VideoSdkService {
 
     room.on(Events.error, ([dynamic error]) {
       Diagnostics.log('VIDEO', 'EVENT error: $error');
-      onError?.call(error.toString());
+      onError?.call('Something went wrong with the video. Please try again.');
     });
   }
 

@@ -235,7 +235,7 @@ class ApiService {
     final isOk = response.statusCode >= 200 && response.statusCode < 300;
     if (!isOk || json['success'] == false) {
       throw ApiException(
-        json['message'] ?? _defaultMessage(response.statusCode),
+        safeMessage(json['message'], response.statusCode),
         statusCode: response.statusCode,
         errorCode: json['error_code'],
       );
@@ -317,13 +317,35 @@ class ApiService {
     final isOk = response.statusCode >= 200 && response.statusCode < 300;
     if (!isOk || json['success'] == false) {
       throw ApiException(
-        json['message'] ?? _defaultMessage(response.statusCode),
+        safeMessage(json['message'], response.statusCode),
         statusCode: response.statusCode,
         errorCode: json['error_code'],
       );
     }
 
     return json;
+  }
+
+  // Words that mean a message is technical and must never reach the user.
+  static final RegExp _technical = RegExp(
+      r'(exception|traceback|stack|sql|psycopg|sqlalchemy|videosdk|token_|'
+      r'socket|errno|timeout|internal server|\bhttp\b|\bapi\b|null|'
+      r'database|constraint|0x[0-9a-f]+|\.py|\.dart)',
+      caseSensitive: false);
+
+  // Returns text that is safe to show. Server errors (5xx), unreadable and
+  // technical messages become a friendly generic sentence.
+  static String safeMessage(dynamic raw, int statusCode) {
+    final text = raw is String ? raw.trim() : '';
+    if (text.isEmpty ||
+        statusCode >= 500 ||
+        text.length > 160 ||
+        _technical.hasMatch(text)) {
+      return statusCode >= 500 || text.isEmpty
+          ? _defaultMessage(statusCode)
+          : 'Something went wrong. Please try again.';
+    }
+    return text;
   }
 
   // Used only when the server did not send its own message.
@@ -342,9 +364,9 @@ class ApiService {
       case 409:
         return 'This conflicts with existing data.';
       case 502:
-        return 'An outside service had a problem. Please try again.';
       case 503:
-        return 'The service is not available right now.';
+      case 504:
+        return 'Something went wrong. Please try again in a moment.';
       default:
         return 'Something went wrong.';
     }

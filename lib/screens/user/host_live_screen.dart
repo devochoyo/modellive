@@ -4,12 +4,14 @@ import 'package:flutter/services.dart';
 import '../../model/comment_model.dart';
 import '../../model/join_request_model.dart';
 import '../../model/participant_model.dart';
+import '../../model/user_model.dart';
 import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/live_stream_service.dart';
 import '../../service/profile_service.dart';
 import '../../service/videosdk_service.dart';
 import '../../widget/common_widgets.dart';
+import '../../widget/live_user_widgets.dart';
 import '../colors.dart';
 
 // Start and manage your own live stream. Open it with:
@@ -23,14 +25,18 @@ import '../colors.dart';
 // Socket events: comments, flowers, join requests, stage changes.
 class HostLiveScreen extends StatefulWidget {
   final String? title;
+  // When set, the host comes back to this stream that is still running
+  // instead of creating a new one.
+  final int? resumeStreamId;
 
-  const HostLiveScreen({super.key, this.title});
+  const HostLiveScreen({super.key, this.title, this.resumeStreamId});
 
   @override
   State<HostLiveScreen> createState() => _HostLiveScreenState();
 }
 
-class _HostLiveScreenState extends State<HostLiveScreen> {
+class _HostLiveScreenState extends State<HostLiveScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _commentController = TextEditingController();
 
   int _generation = 0; // old socket callbacks are ignored
@@ -62,6 +68,7 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     VideoSdkService.onParticipantsChanged = _redraw;
     VideoSdkService.onStreamChanged = (id, kind, enabled) => _redraw();
     VideoSdkService.onError = (message) => _snack(message);
@@ -70,6 +77,7 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     VideoSdkService.onParticipantsChanged = null;
     VideoSdkService.onStreamChanged = null;
     VideoSdkService.onError = null;
@@ -77,6 +85,31 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
     _commentController.dispose();
     _cleanup();
     super.dispose();
+  }
+
+  // The camera stops while the app is in the background. Bring it back.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isLive && !_ending) {
+      _onBackInApp();
+    }
+  }
+
+  Future<void> _onBackInApp() async {
+    // The server ends a live stream whose host was away for 5 minutes.
+    try {
+      final active = await LiveStreamService.getMyActiveStream();
+      if (active == null || active.id != _streamId) {
+        _isLive = false;
+        if (mounted && !_ending) _finish('This live stream has ended.');
+        return;
+      }
+    } catch (_) {}
+    await VideoSdkService.recoverAfterResume();
+    _redraw();
+    // Events were missed while away: reload the state.
+    await _refreshStage();
+    await _loadRequests();
   }
 
   // ---------- Helpers ----------
@@ -141,8 +174,10 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
 
       // 1. Create the stream.
       Diagnostics.log('HOST', 'step 3/7: creating the stream on the backend...');
-      final created =
-          await LiveStreamService.createLiveStream(title: widget.title);
+      final resumeId = widget.resumeStreamId;
+      final created = resumeId != null
+          ? await LiveStreamService.joinLiveStream(streamId: resumeId)
+          : await LiveStreamService.createLiveStream(title: widget.title);
       _streamId = created.id;
       Diagnostics.log('HOST',
           'step 3/7 done: streamId=${created.id} roomId=${created.roomId} '
@@ -203,7 +238,7 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
     await Diagnostics.endSession('start failed: $message');
     // A stream that was created but never started must not stay open.
     final id = _streamId;
-    if (id != null && !_isLive) {
+    if (id != null && !_isLive && widget.resumeStreamId == null) {
       try {
         await LiveStreamService.endLiveStream(streamId: id);
       } catch (_) {}
@@ -425,6 +460,18 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
     } catch (_) {
       _snack('Could not send your comment.');
     }
+  }
+
+  // ---------- Viewers and commenters ----------
+
+  void _openViewers() {
+    final id = _streamId;
+    if (id == null || !_isLive) return;
+    showViewersSheet(context, streamId: id, myId: _myId);
+  }
+
+  void _openCommenter(UserModel user) {
+    showLiveUserSheet(context, user: user, myId: _myId);
   }
 
   // ---------- Flowers ----------
@@ -739,7 +786,8 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
             height: 150,
             child: Row(
               children: [
-                Expanded(child: LiveCommentList(comments: _comments)),
+                Expanded(child: LiveCommentList(
+                    comments: _comments, onTapUser: _openCommenter)),
                 if (_fullScreen)
                   GestureDetector(
                     onTap: _toggleFullScreen,
@@ -823,8 +871,11 @@ class _HostLiveScreenState extends State<HostLiveScreen> {
           ),
         ),
         const SizedBox(width: 8),
-        _pill(Icons.remove_red_eye_rounded, AppColors.white,
-            formatCompactCount(_viewerCount)),
+        GestureDetector(
+          onTap: _openViewers,
+          child: _pill(Icons.remove_red_eye_rounded, AppColors.white,
+              formatCompactCount(_viewerCount)),
+        ),
         const SizedBox(width: 6),
         _pill(Icons.favorite_rounded, AppColors.primaryPink,
             formatCompactCount(_likeCount)),

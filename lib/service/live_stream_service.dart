@@ -6,7 +6,9 @@ import '../model/comment_model.dart';
 import '../model/join_request_model.dart';
 import '../model/live_stream_model.dart';
 import '../model/participant_model.dart';
+import '../model/user_model.dart';
 import 'api_service.dart';
+import 'diagnostics_service.dart';
 
 class LiveStreamService {
   // =====================================================================
@@ -59,6 +61,24 @@ class LiveStreamService {
       stream['participants'] = data['participants'];
     }
     return LiveStreamModel.fromJson(stream);
+  }
+
+  // The host's own stream that is still open (created or live), or null.
+  static Future<LiveStreamModel?> getMyActiveStream() async {
+    final response = await ApiService.get('/live/streams/mine/active');
+    final stream = response['data']?['stream'];
+    if (stream == null) return null;
+    return LiveStreamModel.fromJson(Map<String, dynamic>.from(stream));
+  }
+
+  // Host only: the people watching right now.
+  static Future<List<UserModel>> getViewers({required int streamId}) async {
+    final response = await ApiService.get('/live/streams/$streamId/viewers');
+    final users = <UserModel>[];
+    for (var item in response['data']['viewers']) {
+      users.add(UserModel.fromJson(Map<String, dynamic>.from(item)));
+    }
+    return users;
   }
 
   // Host only.
@@ -212,9 +232,9 @@ class LiveStreamService {
 
     socket.onConnectError((error) {
       if (!firstConnect.isCompleted) {
-        // Shows the real reason on screen so we can see what is wrong.
+        Diagnostics.log('SOCKET', 'connect error: $error');
         firstConnect.completeError(
-            ApiException('Could not connect to the live server. ($error)'));
+            ApiException('Could not connect. Please check your internet and try again.'));
       }
     });
 
@@ -228,7 +248,7 @@ class LiveStreamService {
       disconnectSocket();
       if (e is ApiException) rethrow;
       throw ApiException(
-          'Could not connect to the live server. (no answer after 30 seconds)');
+          'Could not connect. Please check your internet and try again.');
     }
   }
 
@@ -389,7 +409,7 @@ class LiveStreamService {
     final answer = Map<String, dynamic>.from(result);
     if (answer['success'] != true) {
       throw ApiException(
-        answer['message'] ?? 'The request failed.',
+        ApiService.safeMessage(answer['message'], 400),
         errorCode: answer['error_code'],
       );
     }

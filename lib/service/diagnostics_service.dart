@@ -3,10 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
-import 'api_service.dart';
 
 // Crash diagnostics for the live stream.
 //
@@ -39,6 +36,7 @@ class Diagnostics {
   // Plain print(): always reaches the console, in debug AND release, and is
   // never throttled or dropped. Long text is split so nothing is cut off.
   static void _print(String text) {
+    if (!kDebugMode) return; // never print internals in release builds
     for (final line in text.split('\n')) {
       if (line.length <= 900) {
         // ignore: avoid_print
@@ -134,138 +132,12 @@ class Diagnostics {
   static Future<void> checkPreviousRun() async {
     if (_checked || !_enabled) return;
     _checked = true;
+    // Crash details are no longer shown to users. The old step log is simply
+    // cleared silently so it does not grow.
     try {
-      final steps = (await _channel.invokeMethod<String>('readSteps')) ?? '';
-      final crash = (await _channel.invokeMethod<String>('consumeCrash')) ?? '';
-      final exits =
-          (await _channel.invokeListMethod<dynamic>('consumeExitInfo')) ??
-              <dynamic>[];
-
-      final hadLiveSession = steps.contains('BEGIN ');
-      final unfinished = hadLiveSession && !steps.contains('] [SESSION] END');
-      bool crashLike = false;
-      for (final e in exits) {
-        final r = (e is Map ? e['reason'] : '')?.toString() ?? '';
-        if (r.startsWith('CRASH') ||
-            r.startsWith('ANR') ||
-            r.startsWith('SIGNALED') ||
-            r.startsWith('LOW_MEMORY') ||
-            r.startsWith('INITIALIZATION') ||
-            r.startsWith('PERMISSION_CHANGE') ||
-            r.startsWith('EXCESSIVE')) {
-          crashLike = true;
-        }
-      }
-
-      if (!(unfinished || crash.isNotEmpty || crashLike)) {
-        // Previous run was clean: forget it.
-        await _channel.invokeMethod<void>('resetSteps');
-        return;
-      }
-
-      final b = StringBuffer()
-        ..writeln('MODELLIVE CRASH REPORT')
-        ..writeln('The previous run of the app did not end normally.')
-        ..writeln();
-
-      if (unfinished) {
-        final lines = steps
-            .split('\n')
-            .where((l) => l.trim().isNotEmpty && !l.contains('[NATIVE] Activity'))
-            .toList();
-        final lastLine = lines.isNotEmpty ? lines.last : '(none)';
-        b
-          ..writeln('LAST STEP BEFORE THE APP DIED:')
-          ..writeln(lastLine)
-          ..writeln();
-      }
-
-      if (crash.isNotEmpty) {
-        b
-          ..writeln('JAVA/KOTLIN EXCEPTION THAT KILLED THE APP:')
-          ..writeln(crash.trim())
-          ..writeln();
-      }
-
-      if (exits.isNotEmpty) {
-        b.writeln('ANDROID PROCESS-EXIT RECORD:');
-        for (final e in exits) {
-          if (e is! Map) continue;
-          b
-            ..writeln('- time: ${e['timestamp']}')
-            ..writeln('  reason: ${e['reason']}')
-            ..writeln('  description: ${e['description']}')
-            ..writeln('  status: ${e['status']}');
-          final trace = (e['trace'] ?? '').toString();
-          if (trace.isNotEmpty) {
-            b
-              ..writeln('  native dump (readable text only):')
-              ..writeln(trace);
-          }
-        }
-        b.writeln();
-      }
-
-      if (steps.trim().isNotEmpty) {
-        b
-          ..writeln('FULL STEP LOG:')
-          ..writeln(steps.trim());
-      }
-
-      final report = b.toString();
-      _print('\n==================== MODELLIVE CRASH REPORT ====================');
-      _print(report);
-      _print('================== END MODELLIVE CRASH REPORT ==================\n');
-
-      // Reported: clear so it is not shown again.
+      await _channel.invokeMethod<void>('consumeCrash');
+      await _channel.invokeListMethod<dynamic>('consumeExitInfo');
       await _channel.invokeMethod<void>('resetSteps');
-      await _showReport(report);
-    } catch (e) {
-      _print('MODELLIVE-DIAG could not read the previous run: $e');
-    }
-  }
-
-  static Future<void> _showReport(String report) async {
-    // Wait until the app has a screen to show the dialog on.
-    BuildContext? ctx;
-    for (int i = 0; i < 30; i++) {
-      ctx = ApiService.navigatorKey.currentState?.overlay?.context;
-      if (ctx != null) break;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    if (ctx == null) return;
-
-    await showDialog<void>(
-      context: ctx,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('The app closed unexpectedly'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              report,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: report));
-              if (dialogContext.mounted) {
-                ScaffoldMessenger.maybeOf(dialogContext)?.showSnackBar(
-                  const SnackBar(content: Text('Report copied')),
-                );
-              }
-            },
-            child: const Text('Copy'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
+    } catch (_) {}
   }
 }
