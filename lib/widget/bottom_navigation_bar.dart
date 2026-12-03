@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../model/live_stream_model.dart';
 import '../screens/colors.dart';
+import '../service/api_service.dart';
+import '../service/live_stream_service.dart';
+import 'live_user_widgets.dart';
 import '../screens/user/chat_list_screen.dart';
 import '../screens/user/friends_screen.dart';
 import '../screens/user/home_screen.dart';
@@ -21,10 +25,76 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   late int _tab = widget.initialIndex; // screen index (not the bar position)
   bool _overlayOpen = false; // Go Live screen is in front of the tabs
   late final List<bool> _visited = List.generate(4, (i) => i == widget.initialIndex);
+
+  // A live stream of mine that is still running (I left without ending it).
+  LiveStreamModel? _runningStream;
+  bool _rejoinBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkRunningStream();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkRunningStream();
+  }
+
+  Future<void> _checkRunningStream() async {
+    if (_overlayOpen) return; // I am on the host screen right now
+    try {
+      final stream = await LiveStreamService.getMyActiveStream();
+      if (!mounted || _overlayOpen) return;
+      setState(() => _runningStream = stream);
+    } catch (_) {
+      // No card if the check fails.
+    }
+  }
+
+  Future<void> _rejoin() async {
+    final stream = _runningStream;
+    if (stream == null || _rejoinBusy) return;
+    setState(() {
+      _overlayOpen = true;
+      _runningStream = null;
+    });
+    await Navigator.pushNamed(context, '/host-live',
+        arguments: {'title': stream.title, 'resumeStreamId': stream.id});
+    if (!mounted) return;
+    setState(() => _overlayOpen = false);
+    _checkRunningStream();
+  }
+
+  Future<void> _endRunning() async {
+    final stream = _runningStream;
+    if (stream == null || _rejoinBusy) return;
+    setState(() => _rejoinBusy = true);
+    try {
+      await LiveStreamService.endLiveStream(streamId: stream.id);
+      if (!mounted) return;
+      setState(() => _runningStream = null);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is ApiException
+              ? e.message
+              : 'Could not end the live. Please try again.')));
+    } finally {
+      if (mounted) setState(() => _rejoinBusy = false);
+    }
+  }
 
   void _selectTab(int tab) {
     setState(() {
@@ -66,15 +136,32 @@ class _MainScreenState extends State<MainScreen> {
     await Navigator.pushNamed(context, '/host-live',
         arguments: title.isEmpty ? null : title);
     if (mounted) setState(() => _overlayOpen = false);
+    _checkRunningStream();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.blushBackground,
-      body: IndexedStack(
-        index: _tab,
-        children: List.generate(4, _screenFor),
+      body: Stack(
+        children: [
+          IndexedStack(
+            index: _tab,
+            children: List.generate(4, _screenFor),
+          ),
+          if (_runningStream != null)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 10,
+              child: RejoinLiveCard(
+                title: _runningStream!.title,
+                busy: _rejoinBusy,
+                onRejoin: _rejoin,
+                onEnd: _endRunning,
+              ),
+            ),
+        ],
       ),
       bottomNavigationBar: AppBottomNavBar(
         currentIndex: _tab,

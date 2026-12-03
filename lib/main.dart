@@ -34,8 +34,6 @@ import 'service/diagnostics_service.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   Diagnostics.installErrorHooks();
-  Diagnostics.log('APP',
-      'ModelLive started. Diagnostics build v4 is active. Tap Go Live to see the live-stream steps here.');
   final startRoute = await _chooseStartRoute();
   runApp(ModelLiveApp(startRoute: startRoute));
   // If the last run crashed, print the report and show it on screen.
@@ -135,7 +133,15 @@ class ModelLiveApp extends StatelessWidget {
       // Batch 6. The optional argument is the live title (String).
       case '/host-live':
         final titleArg = settings.arguments;
-        page = HostLiveScreen(title: titleArg is String ? titleArg : null);
+        if (titleArg is Map) {
+          page = HostLiveScreen(
+            title: titleArg['title'] is String ? titleArg['title'] : null,
+            resumeStreamId:
+                titleArg['resumeStreamId'] is int ? titleArg['resumeStreamId'] : null,
+          );
+        } else {
+          page = HostLiveScreen(title: titleArg is String ? titleArg : null);
+        }
         break;
       // Batch 4: the argument is a UserModel (or the user id as an int).
       case '/public-profile':

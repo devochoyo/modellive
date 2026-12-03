@@ -9,6 +9,7 @@ import 'package:videosdk/videosdk.dart'
 
 import '../model/comment_model.dart';
 import '../model/participant_model.dart';
+import '../model/user_model.dart';
 import '../model/wallet_model.dart';
 import '../screens/colors.dart';
 import '../service/api_service.dart';
@@ -769,8 +770,10 @@ class _LiveTileView extends StatelessWidget {
 // Transparent scrolling comments. The newest comment is at the bottom.
 class LiveCommentList extends StatelessWidget {
   final List<CommentModel> comments;
+  // Called when a commenter's row is tapped (opens their profile card).
+  final void Function(UserModel user)? onTapUser;
 
-  const LiveCommentList({super.key, required this.comments});
+  const LiveCommentList({super.key, required this.comments, this.onTapUser});
 
   @override
   Widget build(BuildContext context) {
@@ -797,7 +800,10 @@ class LiveCommentList extends StatelessWidget {
               : comment.user.username;
           return Align(
             alignment: Alignment.centerLeft,
-            child: Container(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTapUser == null ? null : () => onTapUser!(comment.user),
+              child: Container(
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
               decoration: BoxDecoration(
@@ -834,6 +840,7 @@ class LiveCommentList extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
             ),
           );
         },
