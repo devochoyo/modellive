@@ -267,7 +267,10 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
       ),
       child: Column(
         children: [
-          _buildAvatar(profile.avatarUrl),
+          GestureDetector(
+            onTap: () => openFullScreenPhoto(context, profile.avatarUrl),
+            child: _buildAvatar(profile.avatarUrl),
+          ),
           const SizedBox(height: 16),
           Text(
             _nameOf(profile),

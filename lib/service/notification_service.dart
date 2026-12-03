@@ -49,14 +49,12 @@ class NotificationService {
 
   static io.Socket? _socket;
   static void Function(NotificationModel notification)? _listener;
+  static void Function(Map<String, dynamic> change)? _feedListener;
+  static void Function()? _reconnectListener;
+  static bool _connectedOnce = false;
 
-  // Connects (if needed) and listens for "notification:new".
-  // Calling it again replaces the previous listener, so there are no duplicates.
-  static Future<void> listenForNotifications(
-    void Function(NotificationModel notification) callback,
-  ) async {
-    _listener = callback;
-
+  // Opens the connection once (if needed) and attaches the listeners.
+  static Future<void> _ensureSocket() async {
     if (_socket == null) {
       try {
         await ApiService.ensureSession(); // renews an expired token first
@@ -86,6 +84,13 @@ class NotificationService {
             .disableAutoConnect()
             .build(),
       );
+      _connectedOnce = false;
+      // Events are live-only: after the connection came back, tell the
+      // screen so it can reload what it missed.
+      socket.onConnect((_) {
+        if (_connectedOnce) _reconnectListener?.call();
+        _connectedOnce = true;
+      });
       _socket = socket;
       socket.connect();
     }
@@ -94,13 +99,51 @@ class NotificationService {
     _socket!.on('notification:new', (data) {
       _listener?.call(NotificationModel.fromJson(Map<String, dynamic>.from(data)));
     });
+    _socket!.off('feed:changed');
+    _socket!.on('feed:changed', (data) {
+      if (data is Map) {
+        _feedListener?.call(Map<String, dynamic>.from(data));
+      }
+    });
   }
 
-  // Removes the listener and closes this connection.
+  // Connects (if needed) and listens for "notification:new".
+  // Calling it again replaces the previous listener, so there are no duplicates.
+  static Future<void> listenForNotifications(
+    void Function(NotificationModel notification) callback,
+  ) async {
+    _listener = callback;
+    await _ensureSocket();
+  }
+
+  // Connects (if needed) and listens for "feed:changed": a live started or
+  // ended, or a post was created or deleted. [onChange] gets the payload
+  // ({"reason": ..., ...}); [onReconnected] runs when the connection came
+  // back after a drop (events sent meanwhile were missed).
+  static Future<void> listenForFeed(
+    void Function(Map<String, dynamic> change) onChange, {
+    void Function()? onReconnected,
+  }) async {
+    _feedListener = onChange;
+    _reconnectListener = onReconnected;
+    await _ensureSocket();
+  }
+
+  static void stopListeningForFeed() {
+    _feedListener = null;
+    _reconnectListener = null;
+    _socket?.off('feed:changed');
+  }
+
+  // Removes the listeners and closes this connection.
   static void stopListening() {
     _listener = null;
+    _feedListener = null;
+    _reconnectListener = null;
     _socket?.off('notification:new');
+    _socket?.off('feed:changed');
     _socket?.dispose();
     _socket = null;
+    _connectedOnce = false;
   }
 }

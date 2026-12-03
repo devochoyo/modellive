@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +11,7 @@ import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/live_stream_service.dart';
 import '../../service/profile_service.dart';
+import '../../service/screen_awake_service.dart';
 import '../../service/videosdk_service.dart';
 import '../../widget/common_widgets.dart';
 import '../../widget/live_user_widgets.dart';
@@ -49,6 +52,11 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   bool _ending = false;
   bool _cleanedUp = false;
   bool _fullScreen = false; // the default view is NOT full screen
+  bool _finishing = false; // the screen is already closing
+  bool _switchingCamera = false;
+  bool _allMuted = false; // the host muted all the guests on the stage
+  bool _muteBusy = false;
+  Timer? _statusTimer; // asks the server now and then: is my live still on?
   String? _error;
 
   List<ParticipantModel> _stage = [];
@@ -72,15 +80,21 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     VideoSdkService.onParticipantsChanged = _redraw;
     VideoSdkService.onStreamChanged = (id, kind, enabled) => _redraw();
     VideoSdkService.onError = (message) => _snack(message);
+    // The video room closing by itself usually means the server ended the live.
+    VideoSdkService.onRoomLeft = (_) => _checkStillLive();
+    ScreenAwake.hold(); // the phone must not sleep while live
     _startLive();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _statusTimer?.cancel();
+    ScreenAwake.release();
     VideoSdkService.onParticipantsChanged = null;
     VideoSdkService.onStreamChanged = null;
     VideoSdkService.onError = null;
+    VideoSdkService.onRoomLeft = null;
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _commentController.dispose();
     _cleanup();
@@ -90,9 +104,23 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   // The camera stops while the app is in the background. Bring it back.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _isLive && !_ending) {
-      _onBackInApp();
+    if (state == AppLifecycleState.resumed) {
+      ScreenAwake.reapply();
+      if (_isLive && !_ending) _onBackInApp();
     }
+  }
+
+  // Safety net next to the "stream:ended" event: closes the screen when the
+  // server says the live is over, even if the event never arrived.
+  Future<void> _checkStillLive() async {
+    if (!_isLive || _ending || _finishing || !mounted) return;
+    try {
+      final active = await LiveStreamService.getMyActiveStream();
+      if (active == null || active.id != _streamId) {
+        _isLive = false;
+        if (mounted && !_ending) _finish('This live stream has ended.');
+      }
+    } catch (_) {}
   }
 
   Future<void> _onBackInApp() async {
@@ -194,7 +222,8 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       Diagnostics.log('HOST', 'step 4/7: connecting the chat socket...');
       await LiveStreamService.connectSocket();
       _registerListeners(generation);
-      await LiveStreamService.joinStreamRoom(streamId: created.id);
+      final info = await LiveStreamService.joinStreamRoom(streamId: created.id);
+      _allMuted = info['all_muted'] == true; // coming back to a running live
       Diagnostics.log('HOST', 'step 4/7 done: socket connected, stream room joined');
 
       // 2. Join the video room and publish camera + microphone.
@@ -213,6 +242,9 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       Diagnostics.log('HOST', 'step 6/7: telling the backend the stream started...');
       await LiveStreamService.startLiveStream(streamId: created.id);
       _isLive = true;
+      _statusTimer?.cancel();
+      _statusTimer =
+          Timer.periodic(const Duration(seconds: 8), (_) => _checkStillLive());
       Diagnostics.log('HOST', 'step 6/7 done: stream is LIVE');
 
       if (!_isCurrent(generation)) return;
@@ -322,6 +354,11 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       });
     });
 
+    LiveStreamService.onMuteState((mutedIds, allMuted) {
+      if (!_isCurrent(generation)) return;
+      setState(() => _allMuted = allMuted);
+    });
+
     LiveStreamService.onJoinRequest((request) {
       if (!_isCurrent(generation)) return;
       setState(() {
@@ -428,6 +465,87 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       _snack(e.message);
     } catch (_) {
       _snack('Could not remove this guest. Please try again.');
+    }
+  }
+
+  // ---------- Muting ----------
+
+  void _setStageMuted(Map<int, bool> changes) {
+    _set(() {
+      _stage = [
+        for (final p in _stage)
+          if (changes.containsKey(p.id) && p.role != 'host')
+            ParticipantModel(
+              id: p.id,
+              username: p.username,
+              fullName: p.fullName,
+              avatarUrl: p.avatarUrl,
+              role: p.role,
+              muted: changes[p.id]!,
+            )
+          else
+            p,
+      ];
+    });
+  }
+
+  // Mute or unmute one guest's microphone (the guest stays on the stage).
+  Future<void> _toggleGuestMute(ParticipantModel guest) async {
+    final id = _streamId;
+    if (id == null || guest.role != 'guest' || guest.id == _myId) return;
+    final mute = !guest.muted;
+    final name = _nameOf(guest.fullName, guest.username);
+    try {
+      await LiveStreamService.muteParticipant(
+          streamId: id, userId: guest.id, muted: mute);
+      _setStageMuted({guest.id: mute});
+      _snack(mute ? '$name was muted.' : '$name was unmuted.');
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('Could not change the mute. Please try again.');
+    }
+  }
+
+  // Mute or unmute the microphone of every guest on the stage.
+  // The viewers are not affected.
+  Future<void> _toggleMuteAll() async {
+    final id = _streamId;
+    if (id == null || !_isLive || _muteBusy) return;
+    if (!_stage.any((p) => p.role == 'guest') && !_allMuted) {
+      _snack('Nobody is on the live with you yet.');
+      return;
+    }
+    final mute = !_allMuted;
+    setState(() => _muteBusy = true);
+    try {
+      await LiveStreamService.muteEveryone(streamId: id, muted: mute);
+      _set(() => _allMuted = mute);
+      _setStageMuted({
+        for (final p in _stage)
+          if (p.role == 'guest') p.id: mute,
+      });
+      _snack(mute ? 'All guests are muted.' : 'All guests are unmuted.');
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('Could not change the mute. Please try again.');
+    } finally {
+      _set(() => _muteBusy = false);
+    }
+  }
+
+  // ---------- Camera ----------
+
+  Future<void> _switchCamera() async {
+    if (_switchingCamera || _starting) return;
+    setState(() => _switchingCamera = true);
+    try {
+      await VideoSdkService.switchCamera();
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _set(() => _switchingCamera = false);
     }
   }
 
@@ -575,11 +693,17 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   }
 
   // Cleans up and returns to Home.
-  Future<void> _finish(String? message) async {
-    await _cleanup();
+  // The screen closes at once; the clean-up (video room, socket) runs in the
+  // background so nobody waits for the network.
+  void _finish(String? message) {
+    if (_finishing) return;
+    _finishing = true;
+    _statusTimer?.cancel();
+    final cleanup = _cleanup();
     if (!mounted) return;
     if (message != null) _snack(message);
     Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+    unawaited(cleanup);
   }
 
   // Leaves the socket room and the video room, then closes the socket.
@@ -681,7 +805,19 @@ class _HostLiveScreenState extends State<HostLiveScreen>
                       onTap: _toggleFullScreen,
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _controlButton(
+                      icon: _allMuted
+                          ? Icons.mic_rounded
+                          : Icons.mic_off_rounded,
+                      label: _allMuted ? 'Unmute Guests' : 'Mute Guests',
+                      filled: false,
+                      loading: _muteBusy,
+                      onTap: _toggleMuteAll,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _controlButton(
                       icon: Icons.stop_circle_rounded,
@@ -731,13 +867,19 @@ class _HostLiveScreenState extends State<HostLiveScreen>
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(icon, color: AppColors.white, size: 20),
-                    const SizedBox(width: 6),
-                    Text(label,
-                        style: const TextStyle(
-                            color: AppColors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold)),
+                    Icon(icon, color: AppColors.white, size: 19),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(label,
+                            maxLines: 1,
+                            style: const TextStyle(
+                                color: AppColors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                    ),
                   ],
                 ),
         ),
@@ -757,6 +899,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
             selectedId: _recipient()?.id,
             onTapTile: _selectRecipient,
             onRemoveGuest: _removeGuest,
+            onToggleMute: _toggleGuestMute,
           ),
           IgnorePointer(
             child: Container(
@@ -879,6 +1022,23 @@ class _HostLiveScreenState extends State<HostLiveScreen>
         const SizedBox(width: 6),
         _pill(Icons.favorite_rounded, AppColors.primaryPink,
             formatCompactCount(_likeCount)),
+        const SizedBox(width: 6),
+        // Front / back camera.
+        GestureDetector(
+          onTap: _switchCamera,
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.45),
+              shape: BoxShape.circle,
+            ),
+            child: _switchingCamera
+                ? const TypingDots(color: AppColors.white, dotSize: 4)
+                : const Icon(Icons.cameraswitch_rounded,
+                    color: AppColors.white, size: 19),
+          ),
+        ),
       ],
     );
   }

@@ -105,18 +105,11 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
 
   // Tapping the picture itself shows it full screen.
   void _openFullScreenPhoto(ProfileModel profile) {
-    final url = profile.avatarUrl;
-    if (url == null || url.isEmpty) {
+    if (profile.avatarUrl == null || profile.avatarUrl!.isEmpty) {
       _snack('You have not added a profile picture yet.');
       return;
     }
-    Navigator.of(context).push(PageRouteBuilder(
-      opaque: false,
-      barrierColor: Colors.black,
-      pageBuilder: (_, __, ___) => _FullScreenPhoto(url: url),
-      transitionsBuilder: (_, animation, __, child) =>
-          FadeTransition(opacity: animation, child: child),
-    ));
+    openFullScreenPhoto(context, profile.avatarUrl);
   }
 
   Future<void> _confirmLogout() async {
@@ -473,62 +466,6 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
                 : Icon(Icons.chevron_right_rounded, color: accent, size: 28),
           ],
         ),
-      ),
-    );
-  }
-}
-
-// Full-screen view of the profile picture. Pinch to zoom, tap or swipe to close.
-class _FullScreenPhoto extends StatelessWidget {
-  final String url;
-
-  const _FullScreenPhoto({required this.url});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: Dismissible(
-              key: const Key('full_screen_photo'),
-              direction: DismissDirection.down,
-              onDismissed: (_) => Navigator.of(context).pop(),
-              child: GestureDetector(
-                onTap: () => Navigator.of(context).pop(),
-                child: InteractiveViewer(
-                  minScale: 1,
-                  maxScale: 4,
-                  child: Center(
-                    child: Image.network(
-                      url,
-                      fit: BoxFit.contain,
-                      loadingBuilder: (context, child, progress) =>
-                          progress == null
-                              ? child
-                              : const CircularProgressIndicator(
-                                  color: AppColors.white),
-                      errorBuilder: (context, error, stackTrace) =>
-                          const Icon(Icons.broken_image_rounded,
-                              color: AppColors.white, size: 64),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded,
-                    color: AppColors.white, size: 30),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

@@ -20,6 +20,7 @@ class LiveStreamModel {
   final String? roomId; // VideoSDK room id
   final String? participantId; // VideoSDK participantId
   final String? token; // VideoSDK token
+  final bool muted; // only in the join response: the host muted this person
 
   LiveStreamModel({
     required this.id,
@@ -36,6 +37,7 @@ class LiveStreamModel {
     this.roomId,
     this.participantId,
     this.token,
+    this.muted = false,
   });
 
   // Use this for a plain "stream" object.
@@ -81,6 +83,7 @@ class LiveStreamModel {
       roomId: json['room_id'],
       participantId: json['participant_id'],
       token: json['token'],
+      muted: json['muted'] == true,
     );
   }
 
