@@ -81,6 +81,26 @@ class LiveStreamService {
     return users;
   }
 
+  // Host only: mute or unmute the microphone of one guest on the stage.
+  // Viewers cannot be muted.
+  static Future<void> muteParticipant({
+    required int streamId,
+    required int userId,
+    required bool muted,
+  }) async {
+    await ApiService.post(
+        '/live/streams/$streamId/participants/$userId/${muted ? 'mute' : 'unmute'}');
+  }
+
+  // Host only: mute or unmute the microphone of every guest on the stage.
+  static Future<void> muteEveryone({
+    required int streamId,
+    required bool muted,
+  }) async {
+    await ApiService.post(
+        '/live/streams/$streamId/${muted ? 'mute-all' : 'unmute-all'}');
+  }
+
   // Host only.
   static Future<LiveStreamModel> startLiveStream({required int streamId}) async {
     final response = await ApiService.post('/live/streams/$streamId/start');
@@ -332,6 +352,24 @@ class LiveStreamService {
 
   static void onStreamEnded(void Function() callback) {
     _listen('stream:ended', (data) => callback());
+  }
+
+  // You are a guest and the host muted (true) or unmuted (false) your microphone.
+  static void onMuted(void Function(bool muted) callback) {
+    _listen('stream:mute', (data) => callback(data['muted'] == true));
+  }
+
+  // Host: who is muted right now (also arrives when another phone of the
+  // host changes it).
+  static void onMuteState(
+      void Function(Set<int> mutedIds, bool allMuted) callback) {
+    _listen('stream:mute_state', (data) {
+      final ids = <int>{};
+      for (final id in (data['muted_user_ids'] as List? ?? const [])) {
+        if (id is int) ids.add(id);
+      }
+      callback(ids, data['all_muted'] == true);
+    });
   }
 
   // Host: a viewer asked to join.

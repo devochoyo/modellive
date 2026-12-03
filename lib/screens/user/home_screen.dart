@@ -32,7 +32,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ScrollController _scroll = ScrollController();
   final List<FeedItem> _items = [];
   final Map<int, PostController> _controllers = {}; // one per post id
@@ -48,10 +48,14 @@ class _HomeScreenState extends State<HomeScreen> {
   int _unread = 0;
   UserModel? _me;
   Timer? _unreadTimer;
+  Timer? _autoRefreshTimer; // safety net: reload the feed now and then
+  Timer? _debounce; // groups several quick "feed changed" events into one reload
+  bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
     _loadMe();
     _loadFeed();
@@ -61,7 +65,51 @@ class _HomeScreenState extends State<HomeScreen> {
     _unreadTimer = Timer.periodic(const Duration(seconds: 60), (_) {
       if (widget.active) _refreshUnread();
     });
+    // Safety net in case a "feed changed" event was missed (weak signal...).
+    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (widget.active) _autoRefresh();
+    });
   }
+
+  // The app came back from the background: events were missed meanwhile.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.active) {
+      _listenForNotifications();
+      _refreshUnread();
+      _autoRefresh();
+    }
+  }
+
+  // Reloads the feed without any spinner or tap from the person.
+  void _autoRefresh() {
+    if (!mounted || _loading || _refreshing) return;
+    _refreshing = true;
+    _loadFeed(silent: true, auto: true).whenComplete(() => _refreshing = false);
+  }
+
+  // A live started/ended or a post was made/deleted somewhere.
+  void _onFeedChanged(Map<String, dynamic> change) {
+    if (!mounted) return;
+    // My own new post is already on the screen (see _createPost).
+    final mine = change['user_id'] != null && change['user_id'] == _me?.id;
+    if (mine && change['reason'] == 'post_created') return;
+    if (mine && change['reason'] == 'post_deleted') return;
+    _scheduleRefresh();
+  }
+
+  void _scheduleRefresh() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 700), () {
+      if (widget.active) {
+        _autoRefresh();
+      } else {
+        _stale = true; // reload when the Home tab comes back
+      }
+    });
+  }
+
+  bool _stale = false;
 
   @override
   void didUpdateWidget(covariant HomeScreen oldWidget) {
@@ -71,16 +119,21 @@ class _HomeScreenState extends State<HomeScreen> {
       _refreshUnread();
       _listenForNotifications();
       final last = _lastLoaded;
-      if (last != null &&
-          DateTime.now().difference(last) > const Duration(minutes: 3)) {
-        _loadFeed(silent: true);
+      if (_stale ||
+          last == null ||
+          DateTime.now().difference(last) > const Duration(seconds: 15)) {
+        _stale = false;
+        _autoRefresh();
       }
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _unreadTimer?.cancel();
+    _autoRefreshTimer?.cancel();
+    _debounce?.cancel();
     NotificationService.stopListening();
     _scroll.dispose();
     for (final c in _controllers.values) {
@@ -140,6 +193,11 @@ class _HomeScreenState extends State<HomeScreen> {
           (NotificationModel notification) {
         if (mounted && !notification.isRead) setState(() => _unread++);
       });
+      // Same connection: new posts and live streams show up by themselves.
+      await NotificationService.listenForFeed(
+        _onFeedChanged,
+        onReconnected: _autoRefresh,
+      );
     } catch (_) {}
   }
 
@@ -149,11 +207,12 @@ class _HomeScreenState extends State<HomeScreen> {
     // The notifications screen closes the live connection when it leaves.
     _listenForNotifications();
     _refreshUnread();
+    _autoRefresh();
   }
 
   // ---------- Feed ----------
 
-  Future<void> _loadFeed({bool silent = false}) async {
+  Future<void> _loadFeed({bool silent = false, bool auto = false}) async {
     if (!silent && mounted) {
       setState(() {
         _loading = _items.isEmpty;
@@ -163,8 +222,18 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final result = await PostService.getFeed(page: 1);
       if (!mounted) return;
-      final old = _controllers.values.toList();
-      _controllers.clear();
+      // Posts that are still in the feed keep their controller (so a comment
+      // being typed or a like in progress is not lost); the others are freed.
+      final keep = {
+        for (final item in result.items)
+          if (item.post != null) item.post!.id
+      };
+      final old = <PostController>[];
+      _controllers.removeWhere((id, controller) {
+        if (auto && keep.contains(id)) return false;
+        old.add(controller);
+        return true;
+      });
       setState(() {
         _items
           ..clear()
@@ -189,7 +258,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _retrying = false;
         if (_items.isEmpty) _error = e.message;
       });
-      if (_items.isNotEmpty) _snack(e.message);
+      if (_items.isNotEmpty && !auto) _snack(e.message);
     } catch (_) {
       if (!mounted) return;
       setState(() {

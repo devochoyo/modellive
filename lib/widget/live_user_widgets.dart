@@ -273,10 +273,10 @@ class _ViewersSheetState extends State<_ViewersSheet> {
       _viewers = null;
     });
     try {
-      final list =
+      final viewers =
           await LiveStreamService.getViewers(streamId: widget.streamId);
       if (!mounted) return;
-      setState(() => _viewers = list);
+      setState(() => _viewers = viewers);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e is ApiException
@@ -364,8 +364,6 @@ class _ViewersSheetState extends State<_ViewersSheet> {
                   color: AppColors.white, fontWeight: FontWeight.w600)),
           subtitle: Text('@${user.username}',
               style: const TextStyle(color: AppColors.softGrey, fontSize: 12)),
-          trailing: const Icon(Icons.chevron_right_rounded,
-              color: AppColors.softGrey),
           onTap: () =>
               showLiveUserSheet(context, user: user, myId: widget.myId),
         );

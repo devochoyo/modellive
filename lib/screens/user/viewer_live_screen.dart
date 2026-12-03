@@ -11,6 +11,7 @@ import '../../service/diagnostics_service.dart';
 import '../../service/follow_service.dart';
 import '../../service/live_stream_service.dart';
 import '../../service/profile_service.dart';
+import '../../service/screen_awake_service.dart';
 import '../../service/user_service.dart';
 import '../../service/videosdk_service.dart';
 import '../../widget/common_widgets.dart';
@@ -88,6 +89,9 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   bool _liking = false;
   bool _blocking = false;
   final List<DateTime> _recentComments = [];
+  bool _mutedByHost = false; // I am a guest and the host muted my microphone
+  bool _switchingCamera = false;
+  Timer? _statusTimer; // asks the server now and then: is this live still on?
 
   @override
   void initState() {
@@ -98,6 +102,11 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     VideoSdkService.onParticipantsChanged = _redraw;
     VideoSdkService.onStreamChanged = (id, kind, enabled) => _redraw();
     VideoSdkService.onError = (message) => _snack(message);
+    // The video room closing by itself usually means the live was ended.
+    VideoSdkService.onRoomLeft = (_) => _checkStillLive();
+    ScreenAwake.hold(); // the phone must not sleep while watching a live
+    _statusTimer =
+        Timer.periodic(const Duration(seconds: 8), (_) => _checkStillLive());
     if (widget.embedded) {
       if (!_paused) _lock = _lock.then((_) => _loadFeed());
       _emptyTimer = Timer.periodic(const Duration(seconds: 12), (_) {
@@ -209,9 +218,12 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _emptyTimer?.cancel();
+    _statusTimer?.cancel();
+    ScreenAwake.release();
     VideoSdkService.onParticipantsChanged = null;
     VideoSdkService.onStreamChanged = null;
     VideoSdkService.onError = null;
+    VideoSdkService.onRoomLeft = null;
     _commentController.dispose();
     _pageController.dispose();
     // Leave the stream, then close the one shared socket.
@@ -224,10 +236,62 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // A guest's camera stops in the background: switch it back on.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        (_role == 'guest' || _role == 'host')) {
+    if (state != AppLifecycleState.resumed) return;
+    ScreenAwake.reapply();
+    _checkStillLive(); // the live may have ended while the app was away
+    if (_role == 'guest' || _role == 'host') {
       VideoSdkService.recoverAfterResume().then((_) => _redraw());
     }
+  }
+
+  // ---------- The server ended this live ----------
+
+  // Safety net next to the "stream:ended" event.
+  Future<void> _checkStillLive() async {
+    final id = _activeStreamId;
+    if (id == null || _connecting || !mounted) return;
+    try {
+      final details = await LiveStreamService.getLiveStreamDetails(streamId: id);
+      if (details.status == 'ended') _onServerEnded(id);
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.statusCode == 409) _onServerEnded(id);
+    } catch (_) {}
+  }
+
+  // The live is over: the screen reacts at once. The server already closed
+  // the room, so nothing here waits for the network.
+  void _onServerEnded(int streamId) {
+    if (_activeStreamId != streamId) return; // already handled
+    _activeStreamId = null;
+    _generation++; // old socket callbacks are ignored from now on
+    LiveStreamService.removeAllListeners();
+    unawaited(VideoSdkService.leaveRoom());
+    unawaited(Diagnostics.endSession('live ended by the server'));
+    if (!mounted) return;
+    _snack('This live stream has ended.');
+
+    final at = _streams.indexWhere((s) => s.id == streamId);
+    setState(() {
+      if (at >= 0) _streams.removeAt(at);
+      _connecting = false;
+      _mutedByHost = false;
+    });
+
+    if (_streams.isEmpty) {
+      if (widget.embedded) return;
+      final navigator = Navigator.of(context);
+      final route = ModalRoute.of(context);
+      navigator.popUntil((r) => identical(r, route)); // close any sheet on top
+      navigator.pop();
+      return;
+    }
+    if (_index >= _streams.length) _index = _streams.length - 1;
+    _pageTarget = _index;
+    final target = _index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pageController.hasClients) _pageController.jumpToPage(target);
+    });
+    _lock = _lock.then((_) => _enter());
   }
 
   void _openCommenter(UserModel user) {
@@ -307,6 +371,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       _myRequestId = null;
       _selectedId = null;
       _following = stream.host?.isFollowing ?? false;
+      _mutedByHost = false;
       _commentController.clear();
     });
 
@@ -324,6 +389,8 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
           await LiveStreamService.getLiveStreamDetails(streamId: stream.id);
 
       final role = joined.role ?? 'viewer';
+      final muted = joined.muted || info['muted'] == true;
+      VideoSdkService.presetMicLocked(muted); // a muted guest starts silent
       // A user who is already a guest publishes, so ask for permissions.
       if (role != 'viewer') {
         if (!await VideoSdkService.ensurePermissions()) {
@@ -352,6 +419,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       if (!_isCurrent(generation)) return;
       setState(() {
         _role = role;
+        _mutedByHost = muted;
         _stage = details.participants.isNotEmpty
             ? details.participants
             : _hostOnlyStage(stream);
@@ -502,7 +570,14 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
 
     LiveStreamService.onStreamEnded(() {
       if (!_isCurrent(generation)) return;
-      _dropCurrentStream('This live stream has ended.');
+      final id = _activeStreamId;
+      if (id != null) _onServerEnded(id);
+    });
+
+    // The host muted (or unmuted) my microphone (only guests get this).
+    LiveStreamService.onMuted((muted) {
+      if (!_isCurrent(generation)) return;
+      _applyMute(muted);
     });
 
     LiveStreamService.onJoinRequestUpdate((requestId, status) {
@@ -523,9 +598,11 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
         await VideoSdkService.updateRole('viewer');
       } catch (_) {}
       if (!_isCurrent(generation)) return;
+      VideoSdkService.presetMicLocked(false);
       setState(() {
         _role = 'viewer';
         _requestPending = false;
+        _mutedByHost = false;
       });
       _snack('You were removed from the stage.');
     });
@@ -536,10 +613,16 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       try {
         final id = _stream.id;
         await LiveStreamService.joinLiveStream(streamId: id);
-        await LiveStreamService.joinStreamRoom(streamId: id);
+        final info = await LiveStreamService.joinStreamRoom(streamId: id);
         final details =
             await LiveStreamService.getLiveStreamDetails(streamId: id);
         if (!_isCurrent(generation)) return;
+        if (details.status == 'ended') {
+          _onServerEnded(id);
+          return;
+        }
+        final muted = info['muted'] == true;
+        if (muted != _mutedByHost) _applyMute(muted, announce: false);
         setState(() {
           if (details.participants.isNotEmpty) _stage = details.participants;
           _viewerCount = details.viewerCount;
@@ -564,17 +647,48 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
             'Camera and microphone permission are needed.');
         return;
       }
+      VideoSdkService.presetMicLocked(joined.muted);
       await VideoSdkService.updateRole(role);
       if (!_isCurrent(generation)) return;
       setState(() {
         _role = role;
         _requestPending = false;
+        _mutedByHost = joined.muted;
       });
-      _snack('You are on stage!');
+      _snack(joined.muted
+          ? 'You are on stage, but the host has muted you.'
+          : 'You are on stage!');
     } catch (e) {
       if (!_isCurrent(generation)) return;
       setState(() => _requestPending = false);
       _snack('Could not join the stage. Please try again.');
+    }
+  }
+
+  // ---------- Muted by the host ----------
+
+  Future<void> _applyMute(bool muted, {bool announce = true}) async {
+    if (!mounted) return;
+    setState(() => _mutedByHost = muted);
+    // A guest's microphone goes off (and stays off) or comes back on.
+    await VideoSdkService.setMicLocked(muted);
+    if (!announce) return;
+    _snack(muted
+        ? 'The host muted your microphone.'
+        : 'The host unmuted you. Your microphone is on.');
+  }
+
+  // ---------- Camera (guests) ----------
+
+  Future<void> _switchCamera() async {
+    if (_switchingCamera) return;
+    setState(() => _switchingCamera = true);
+    try {
+      await VideoSdkService.switchCamera();
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _set(() => _switchingCamera = false);
     }
   }
 
@@ -1119,6 +1233,17 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
           onTap: _like,
         ),
         const SizedBox(height: 14),
+        // Guests are on camera, so they can flip it (front / back).
+        if (isGuest) ...[
+          LiveActionButton(
+            icon: const Icon(Icons.cameraswitch_rounded,
+                color: AppColors.white, size: 24),
+            label: 'Flip',
+            busy: _switchingCamera,
+            onTap: _switchCamera,
+          ),
+          const SizedBox(height: 14),
+        ],
         if (!isGuest) ...[
           LiveActionButton(
             icon: Icon(

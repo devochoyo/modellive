@@ -5,6 +5,7 @@ class ParticipantModel {
   final String? fullName;
   final String? avatarUrl;
   final String role; // "host" or "guest"
+  final bool muted; // the host muted this person
 
   ParticipantModel({
     required this.id,
@@ -12,6 +13,7 @@ class ParticipantModel {
     this.fullName,
     this.avatarUrl,
     required this.role,
+    this.muted = false,
   });
 
   factory ParticipantModel.fromJson(Map<String, dynamic> json) {
@@ -21,6 +23,7 @@ class ParticipantModel {
       fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       role: json['role'],
+      muted: json['muted'] == true,
     );
   }
 
@@ -31,6 +34,7 @@ class ParticipantModel {
       'full_name': fullName,
       'avatar_url': avatarUrl,
       'role': role,
+      'muted': muted,
     };
   }
 }

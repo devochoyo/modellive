@@ -322,6 +322,89 @@ class UserAvatar extends StatelessWidget {
 }
 
 
+// Opens a profile picture on the whole screen (like Facebook): black
+// background, pinch to zoom, swipe down or tap to close.
+void openFullScreenPhoto(BuildContext context, String? url) {
+  if (url == null || url.isEmpty) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+          const SnackBar(content: Text('No profile picture to show yet.')));
+    return;
+  }
+  Navigator.of(context, rootNavigator: true).push(PageRouteBuilder(
+    opaque: true,
+    barrierColor: Colors.black,
+    pageBuilder: (_, __, ___) => FullScreenPhoto(url: url),
+    transitionsBuilder: (_, animation, __, child) =>
+        FadeTransition(opacity: animation, child: child),
+  ));
+}
+
+class FullScreenPhoto extends StatelessWidget {
+  final String url;
+
+  const FullScreenPhoto({super.key, required this.url});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: Dismissible(
+              key: const Key('full_screen_photo'),
+              direction: DismissDirection.down,
+              onDismissed: (_) => Navigator.of(context).pop(),
+              child: GestureDetector(
+                onTap: () => Navigator.of(context).pop(),
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 4,
+                  // The picture is stretched to the full screen size first,
+                  // so a small picture is never shown tiny.
+                  child: SizedBox.expand(
+                    child: Image.network(
+                      url,
+                      width: double.infinity,
+                      height: double.infinity,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.high,
+                      loadingBuilder: (context, child, progress) =>
+                          progress == null
+                              ? child
+                              : const Center(
+                                  child: CircularProgressIndicator(
+                                      color: Colors.white),
+                                ),
+                      errorBuilder: (context, error, stackTrace) =>
+                          const Center(
+                        child: Icon(Icons.broken_image_rounded,
+                            color: Colors.white, size: 64),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded,
+                    color: Colors.white, size: 30),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // =========================================================================
 // Live-stream widgets (shared by the Viewer and Host live screens)
 // =========================================================================
@@ -411,6 +494,10 @@ class LiveStageGrid extends StatelessWidget {
   final void Function(ParticipantModel person) onTapTile;
   // Host only: shows a remove button on guest tiles.
   final void Function(ParticipantModel guest)? onRemoveGuest;
+  // Host only: shows a mute / unmute microphone button on guest tiles.
+  final void Function(ParticipantModel guest)? onToggleMute;
+  // Everyone the host muted (a small crossed-out microphone is shown).
+  final Set<int> mutedIds;
 
   const LiveStageGrid({
     super.key,
@@ -419,6 +506,8 @@ class LiveStageGrid extends StatelessWidget {
     required this.selectedId,
     required this.onTapTile,
     this.onRemoveGuest,
+    this.onToggleMute,
+    this.mutedIds = const {},
   });
 
   @override
@@ -485,6 +574,11 @@ class LiveStageGrid extends StatelessWidget {
       onRemove: (onRemoveGuest != null && person.role == 'guest' && !isMe)
           ? () => onRemoveGuest!(person)
           : null,
+      muted: person.role != 'host' &&
+          (person.muted || mutedIds.contains(person.id)),
+      onToggleMute: (onToggleMute != null && person.role == 'guest' && !isMe)
+          ? () => onToggleMute!(person)
+          : null,
     );
   }
 }
@@ -499,6 +593,8 @@ class _LiveTile extends StatefulWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback? onRemove;
+  final bool muted;
+  final VoidCallback? onToggleMute;
 
   const _LiveTile({
     required this.person,
@@ -507,6 +603,8 @@ class _LiveTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onRemove,
+    this.muted = false,
+    this.onToggleMute,
   });
 
   @override
@@ -611,6 +709,8 @@ class _LiveTileState extends State<_LiveTile> {
       selected: widget.selected,
       onTap: widget.onTap,
       onRemove: widget.onRemove,
+      muted: widget.muted,
+      onToggleMute: widget.onToggleMute,
     );
   }
 }
@@ -624,6 +724,8 @@ class _LiveTileView extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback? onRemove;
+  final bool muted;
+  final VoidCallback? onToggleMute;
 
   const _LiveTileView({
     required this.person,
@@ -634,6 +736,8 @@ class _LiveTileView extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onRemove,
+    this.muted = false,
+    this.onToggleMute,
   });
 
   @override
@@ -661,7 +765,8 @@ class _LiveTileView extends StatelessWidget {
                     RTCVideoView(
                       renderer!,
                       key: ValueKey(renderer.hashCode),
-                      mirror: isMe,
+                      // Only the front camera is mirrored (like a selfie).
+                      mirror: isMe && VideoSdkService.isFrontCamera,
                       objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                     ),
                   // No camera yet, or the camera is connected but no picture
@@ -717,6 +822,45 @@ class _LiveTileView extends StatelessWidget {
               ),
             ),
           ),
+          // A crossed-out microphone on everybody the host muted.
+          if (muted)
+            Positioned(
+              top: 56,
+              right: 6,
+              child: Container(
+                width: 26,
+                height: 26,
+                decoration: const BoxDecoration(
+                  color: AppColors.deepPink,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.mic_off_rounded,
+                    color: AppColors.white, size: 15),
+              ),
+            ),
+          // Host: mute / unmute this guest's microphone.
+          if (onToggleMute != null)
+            Positioned(
+              bottom: tileHeight > 230 ? 160 : 44,
+              right: 40,
+              child: GestureDetector(
+                onTap: onToggleMute,
+                child: Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: muted
+                        ? AppColors.deepPink
+                        : Colors.black.withOpacity(0.6),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                      muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                      color: AppColors.white,
+                      size: 17),
+                ),
+              ),
+            ),
           // Above the comment area and below the header / request cards.
           if (onRemove != null)
             Positioned(

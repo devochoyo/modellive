@@ -20,6 +20,9 @@ class VideoSdkService {
   static String _role = 'viewer';
   static bool _isCameraOn = false;
   static bool _isMicOn = false;
+  static bool _frontCamera = true;
+  // True while the host has muted this person: the microphone stays off.
+  static bool _micLocked = false;
   static Timer? _joinWatchdog;
   static Timer? _monitor;
   static bool _joinedEventSeen = false;
@@ -46,6 +49,8 @@ class VideoSdkService {
   static Participant? get localParticipant => _room?.localParticipant;
   static bool get isCameraOn => _isCameraOn;
   static bool get isMicOn => _isMicOn;
+  static bool get isFrontCamera => _frontCamera;
+  static bool get isMicLocked => _micLocked;
   static bool get canPublish => _role == 'host' || _role == 'guest';
 
   // Everyone except you (the host and the guests you can see).
@@ -171,7 +176,7 @@ class VideoSdkService {
         token: token,
         participantId: participantId,
         participantName: displayName ?? 'User',
-        micEnabled: publish,
+        micEnabled: publish && !_micLocked,
         camEnabled: publish,
         mode: publish ? Mode.SEND_AND_RECV : Mode.RECV_ONLY,
       );
@@ -196,7 +201,7 @@ class VideoSdkService {
       Diagnostics.log('VIDEO',
           'STEP B done: room.join() returned, waiting for the roomJoined event');
       _isCameraOn = publish;
-      _isMicOn = publish;
+      _isMicOn = publish && !_micLocked;
       _startMonitor(room);
 
       _joinWatchdog?.cancel();
@@ -319,7 +324,11 @@ class VideoSdkService {
     if (canPublish) {
       await room.changeMode(Mode.SEND_AND_RECV);
       await enableCamera();
-      await enableMic();
+      if (_micLocked) {
+        await disableMic(); // muted by the host before reaching the stage
+      } else {
+        await enableMic();
+      }
     } else {
       await _stopPublishing(room);
       await room.changeMode(Mode.RECV_ONLY);
@@ -360,12 +369,109 @@ class VideoSdkService {
         await Future<void>.delayed(const Duration(milliseconds: 800));
       }
     }
-    try {
-      await room.unmuteMic();
-      _isMicOn = true;
-    } catch (_) {}
+    if (!_micLocked) {
+      try {
+        await room.unmuteMic();
+        _isMicOn = true;
+      } catch (_) {}
+    }
     onParticipantsChanged?.call();
   }
+
+  // Switches between the front and the back camera. Returns true when the
+  // front camera is now in use. Throws a readable message when it cannot.
+  static Future<bool> switchCamera() async {
+    final room = _checkCanPublish();
+    if (!_isCameraOn) {
+      throw Exception('Turn the camera on first.');
+    }
+    // Dynamic calls: the exact VideoSDK signatures differ a little between
+    // versions, and any failure is turned into a friendly message below.
+    final dynamic r = room;
+    try {
+      final dynamic raw = r.getCameras();
+      final dynamic resolved = raw is Future ? await raw : raw;
+      final List cameras = resolved is List ? resolved : const [];
+      if (cameras.length < 2) {
+        throw Exception('This phone has only one camera.');
+      }
+
+      String labelOf(dynamic d) {
+        try {
+          return '${d.label}'.toLowerCase();
+        } catch (_) {
+          return '';
+        }
+      }
+
+      bool isFront(dynamic d) => labelOf(d).contains('front');
+      bool isBack(dynamic d) {
+        final l = labelOf(d);
+        return l.contains('back') || l.contains('rear') || l.contains('environment');
+      }
+
+      final wantFront = !_frontCamera;
+      dynamic target;
+      for (final d in cameras) {
+        if (wantFront ? isFront(d) : isBack(d)) {
+          target = d;
+          break;
+        }
+      }
+      if (target == null) {
+        // Labels were not readable: take the camera after the current one.
+        dynamic currentId;
+        try {
+          currentId = r.selectedCam?.deviceId;
+        } catch (_) {}
+        final index = cameras.indexWhere((d) {
+          try {
+            return d.deviceId == currentId;
+          } catch (_) {
+            return false;
+          }
+        });
+        target = cameras[(index + 1) % cameras.length];
+      }
+
+      Diagnostics.log('CAMERA', 'switchCamera -> ${labelOf(target)}');
+      await r.changeCam(target);
+      _frontCamera = wantFront;
+      onParticipantsChanged?.call();
+      return _frontCamera;
+    } catch (e, st) {
+      Diagnostics.log('CAMERA', 'switchCamera FAILED: $e\n$st');
+      final text = e.toString();
+      if (text.contains('only one camera')) {
+        throw Exception('This phone has only one camera.');
+      }
+      throw Exception('Could not switch the camera. Please try again.');
+    }
+  }
+
+  // The host muted (or unmuted) this person. While muted the microphone is
+  // switched off and cannot be switched on again by this app.
+  static Future<void> setMicLocked(bool locked) async {
+    _micLocked = locked;
+    final room = _room;
+    if (room == null || !canPublish) return;
+    try {
+      if (locked) {
+        await room.muteMic();
+        _isMicOn = false;
+      } else {
+        await room.unmuteMic();
+        _isMicOn = true;
+      }
+    } catch (e) {
+      Diagnostics.log('VIDEO', 'setMicLocked($locked) failed: $e');
+    }
+    onParticipantsChanged?.call();
+  }
+
+  // Called by a screen before it joins a room, with the "muted" value the
+  // backend returned, so a muted person never starts with a live microphone.
+  static void presetMicLocked(bool locked) => _micLocked = locked;
 
   static Future<void> disableCamera() async {
     final room = _checkInRoom();
@@ -375,6 +481,9 @@ class VideoSdkService {
 
   static Future<void> enableMic() async {
     final room = _checkCanPublish();
+    if (_micLocked) {
+      throw Exception('The host has muted you.');
+    }
     await room.unmuteMic();
     _isMicOn = true;
   }
@@ -428,6 +537,8 @@ class VideoSdkService {
     _role = 'viewer';
     _isCameraOn = false;
     _isMicOn = false;
+    _frontCamera = true;
+    _micLocked = false;
   }
 
   static void _listenToRoom(Room room) {
