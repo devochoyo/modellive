@@ -378,30 +378,45 @@ class VideoSdkService {
     onParticipantsChanged?.call();
   }
 
-  // The phone's cameras. The official way is VideoSDK.getVideoDevices(); older
-  // SDK versions had a method on the room, so that is the fallback. (Asking
-  // only the room failed on this version, which is why flipping the camera
-  // always ended in an error.)
+  // The phone's cameras, asked from the room. Every call is dynamic and
+  // guarded, because the exact method name differs between VideoSDK versions
+  // (a missing one must never stop the app from compiling or crash it).
   static Future<List<dynamic>> _listCameras(Room room) async {
-    try {
-      final devices = await VideoSDK.getVideoDevices();
-      if (devices != null && devices.isNotEmpty) {
-        return List<dynamic>.from(devices);
+    for (final name in const ['getCameras', 'getVideoDevices']) {
+      try {
+        final dynamic r = room;
+        final dynamic raw =
+            name == 'getCameras' ? r.getCameras() : r.getVideoDevices();
+        final dynamic resolved = raw is Future ? await raw : raw;
+        if (resolved is List && resolved.isNotEmpty) {
+          return List<dynamic>.from(resolved);
+        }
+        Diagnostics.log('CAMERA', 'room.$name returned no cameras');
+      } catch (e) {
+        Diagnostics.log('CAMERA', 'room.$name failed: $e');
       }
-      Diagnostics.log('CAMERA', 'getVideoDevices returned no cameras');
-    } catch (e) {
-      Diagnostics.log('CAMERA', 'getVideoDevices failed: $e');
-    }
-    try {
-      final dynamic raw = (room as dynamic).getCameras();
-      final dynamic resolved = raw is Future ? await raw : raw;
-      if (resolved is List && resolved.isNotEmpty) {
-        return List<dynamic>.from(resolved);
-      }
-    } catch (e) {
-      Diagnostics.log('CAMERA', 'room.getCameras failed: $e');
     }
     return const [];
+  }
+
+  // Last resort that needs no camera list: ask the live camera picture
+  // itself to flip (flutter_webrtc: MediaStreamTrack.switchCamera()).
+  static Future<bool> _flipVideoTrack(Room room) async {
+    for (final st in room.localParticipant.streams.values) {
+      final dynamic stream = st;
+      try {
+        if ('${stream.kind}' != 'video') continue;
+        final dynamic track = stream.track;
+        await track.switchCamera();
+        _frontCamera = !_frontCamera;
+        onParticipantsChanged?.call();
+        Diagnostics.log('CAMERA', 'flipped with track.switchCamera()');
+        return _frontCamera;
+      } catch (e) {
+        Diagnostics.log('CAMERA', 'track.switchCamera failed: $e');
+      }
+    }
+    throw Exception('No camera picture to flip.');
   }
 
   static String _cameraLabel(dynamic d) {
@@ -438,9 +453,11 @@ class VideoSdkService {
     }
     try {
       final cameras = await _listCameras(room);
-      if (cameras.length < 2) {
+      if (cameras.length == 1) {
         throw Exception('This phone has only one camera.');
       }
+      // The list could not be read: flip the live picture directly.
+      if (cameras.isEmpty) return await _flipVideoTrack(room);
 
       // The camera in use now (its id), so the other one is never "the same".
       String? currentId;
@@ -468,7 +485,13 @@ class VideoSdkService {
 
       Diagnostics.log('CAMERA',
           'switchCamera -> ${_cameraLabel(target)} (id=${_cameraId(target)}, current=$currentId)');
-      await (room as dynamic).changeCam(target);
+      try {
+        await (room as dynamic).changeCam(target);
+      } catch (e) {
+        // changeCam refused: flip the live picture directly instead.
+        Diagnostics.log('CAMERA', 'changeCam failed ($e), trying the track');
+        return await _flipVideoTrack(room);
+      }
 
       // What the person sees now. Labels decide when they are readable.
       final label = _cameraLabel(target);
