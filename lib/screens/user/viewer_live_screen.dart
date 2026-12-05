@@ -1044,7 +1044,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // so one tap is enough to send flowers to that guest (or the host).
   void _selectRecipient(ParticipantModel person) {
     if (person.id == _myId) {
-      _snack('You cannot send flowers to yourself.');
+      _snack('You cannot send a gift to yourself.');
       return;
     }
     setState(() => _selectedId = person.id);
@@ -1069,11 +1069,11 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   Future<void> _openFlowerSheet() async {
     final recipient = _recipient();
     if (recipient == null) {
-      _snack('Tap a video to choose who receives your flowers.');
+      _snack('Tap a video to choose who receives your gift.');
       return;
     }
     if (recipient.id == _myId) {
-      _snack('You cannot send flowers to yourself.');
+      _snack('You cannot send a gift to yourself.');
       return;
     }
     await showFlowerGiftSheet(context,

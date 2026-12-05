@@ -6,6 +6,7 @@ import '../../service/api_service.dart';
 import '../../service/auth_service.dart';
 import '../../service/profile_service.dart';
 import '../../widget/common_widgets.dart';
+import '../../widget/profile_header_widgets.dart';
 import '../colors.dart';
 
 // The logged-in user's own profile and account options.
@@ -95,6 +96,17 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
       setState(() => _isUploadingAvatar = false);
       _snack('Could not upload the picture. Please try again.');
     }
+  }
+
+  void _openFollowList(ProfileModel profile, int tab) {
+    openFollowList(
+      context,
+      userId: profile.id,
+      name: profile.fullName ?? profile.username,
+      tab: tab,
+      followersCount: profile.followersCount,
+      followingCount: profile.followingCount,
+    );
   }
 
   // Edit Profile returns true when something was saved: reload the profile.
@@ -400,10 +412,22 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            '$followers Followers',
-            style: const TextStyle(color: AppColors.softGrey, fontSize: 15),
+          const SizedBox(height: 14),
+          // Followers and Following, each opens its list.
+          ProfileStatsRow(
+            followers: followers,
+            following: profileCount(profile.followingCount),
+            onFollowers: () => _openFollowList(profile, 0),
+            onFollowing: () => _openFollowList(profile, 1),
+          ),
+          const SizedBox(height: 10),
+          // Pencil to edit the bio, or "+ Add bio" when there is none.
+          ProfileBio(
+            bio: profile.bio,
+            editable: true,
+            onSaved: (updated) {
+              if (mounted) setState(() => _profile = updated);
+            },
           ),
         ],
       ),

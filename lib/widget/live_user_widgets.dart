@@ -568,7 +568,7 @@ Future<void> showGuestActionsSheet(
             const SizedBox(height: 6),
             action(
                 icon: Icons.local_florist_rounded,
-                label: 'Send flowers',
+                label: 'Send a gift',
                 onTap: onSendFlowers),
             action(
                 icon: muted ? Icons.mic_rounded : Icons.mic_off_rounded,

@@ -378,6 +378,57 @@ class VideoSdkService {
     onParticipantsChanged?.call();
   }
 
+  // The phone's cameras. The official way is VideoSDK.getVideoDevices(); older
+  // SDK versions had a method on the room, so that is the fallback. (Asking
+  // only the room failed on this version, which is why flipping the camera
+  // always ended in an error.)
+  static Future<List<dynamic>> _listCameras(Room room) async {
+    try {
+      final devices = await VideoSDK.getVideoDevices();
+      if (devices != null && devices.isNotEmpty) {
+        return List<dynamic>.from(devices);
+      }
+      Diagnostics.log('CAMERA', 'getVideoDevices returned no cameras');
+    } catch (e) {
+      Diagnostics.log('CAMERA', 'getVideoDevices failed: $e');
+    }
+    try {
+      final dynamic raw = (room as dynamic).getCameras();
+      final dynamic resolved = raw is Future ? await raw : raw;
+      if (resolved is List && resolved.isNotEmpty) {
+        return List<dynamic>.from(resolved);
+      }
+    } catch (e) {
+      Diagnostics.log('CAMERA', 'room.getCameras failed: $e');
+    }
+    return const [];
+  }
+
+  static String _cameraLabel(dynamic d) {
+    try {
+      return '${d.label}'.toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String? _cameraId(dynamic d) {
+    try {
+      final id = d.deviceId;
+      return id == null ? null : '$id';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _looksFront(String label) =>
+      label.contains('front') || label.contains('user');
+
+  static bool _looksBack(String label) =>
+      label.contains('back') ||
+      label.contains('rear') ||
+      label.contains('environment');
+
   // Switches between the front and the back camera. Returns true when the
   // front camera is now in use. Throws a readable message when it cannot.
   static Future<bool> switchCamera() async {
@@ -385,58 +436,49 @@ class VideoSdkService {
     if (!_isCameraOn) {
       throw Exception('Turn the camera on first.');
     }
-    // Dynamic calls: the exact VideoSDK signatures differ a little between
-    // versions, and any failure is turned into a friendly message below.
-    final dynamic r = room;
     try {
-      final dynamic raw = r.getCameras();
-      final dynamic resolved = raw is Future ? await raw : raw;
-      final List cameras = resolved is List ? resolved : const [];
+      final cameras = await _listCameras(room);
       if (cameras.length < 2) {
         throw Exception('This phone has only one camera.');
       }
 
-      String labelOf(dynamic d) {
-        try {
-          return '${d.label}'.toLowerCase();
-        } catch (_) {
-          return '';
-        }
+      // The camera in use now (its id), so the other one is never "the same".
+      String? currentId;
+      try {
+        currentId = _cameraId((room as dynamic).selectedCam);
+      } catch (_) {}
+
+      final others = cameras.where((d) => _cameraId(d) != currentId).toList();
+      if (others.isEmpty) {
+        throw Exception('This phone has only one camera.');
       }
 
-      bool isFront(dynamic d) => labelOf(d).contains('front');
-      bool isBack(dynamic d) {
-        final l = labelOf(d);
-        return l.contains('back') || l.contains('rear') || l.contains('environment');
-      }
-
+      // Prefer the camera that faces the other way (labels such as
+      // "facing front" / "facing back"); otherwise just take the next one.
       final wantFront = !_frontCamera;
       dynamic target;
-      for (final d in cameras) {
-        if (wantFront ? isFront(d) : isBack(d)) {
+      for (final d in others) {
+        final label = _cameraLabel(d);
+        if (wantFront ? _looksFront(label) : _looksBack(label)) {
           target = d;
           break;
         }
       }
-      if (target == null) {
-        // Labels were not readable: take the camera after the current one.
-        dynamic currentId;
-        try {
-          currentId = r.selectedCam?.deviceId;
-        } catch (_) {}
-        final index = cameras.indexWhere((d) {
-          try {
-            return d.deviceId == currentId;
-          } catch (_) {
-            return false;
-          }
-        });
-        target = cameras[(index + 1) % cameras.length];
-      }
+      target ??= others.first;
 
-      Diagnostics.log('CAMERA', 'switchCamera -> ${labelOf(target)}');
-      await r.changeCam(target);
-      _frontCamera = wantFront;
+      Diagnostics.log('CAMERA',
+          'switchCamera -> ${_cameraLabel(target)} (id=${_cameraId(target)}, current=$currentId)');
+      await (room as dynamic).changeCam(target);
+
+      // What the person sees now. Labels decide when they are readable.
+      final label = _cameraLabel(target);
+      if (_looksFront(label)) {
+        _frontCamera = true;
+      } else if (_looksBack(label)) {
+        _frontCamera = false;
+      } else {
+        _frontCamera = wantFront;
+      }
       onParticipantsChanged?.call();
       return _frontCamera;
     } catch (e, st) {

@@ -8,6 +8,7 @@ import 'package:videosdk/videosdk.dart'
     show Participant, RTCVideoRenderer, RTCVideoView, RTCVideoViewObjectFit;
 
 import '../model/comment_model.dart';
+import '../model/gift_item_model.dart';
 import '../model/participant_model.dart';
 import '../model/user_model.dart';
 import '../model/wallet_model.dart';
@@ -1296,6 +1297,8 @@ class FlowerEvent {
   final String? senderAvatar;
   final String recipientName;
   final int quantity;
+  final String itemCode; // which gift picture to float up
+  final String itemName;
   final double align; // -1 (left) .. 1 (right)
 
   FlowerEvent({
@@ -1304,11 +1307,13 @@ class FlowerEvent {
     required this.senderAvatar,
     required this.recipientName,
     required this.quantity,
+    this.itemCode = 'flower',
+    this.itemName = 'Flower',
     required this.align,
   });
 
   // [data] is the payload of LiveStreamService.onFlower():
-  // gift_id, stream_id, quantity, sender, recipient, created_at.
+  // gift_id, stream_id, quantity, item {code, name}, sender, recipient, ...
   factory FlowerEvent.fromSocket(Map<String, dynamic> data, int counter) {
     String nameOf(dynamic user) {
       if (user is Map) {
@@ -1322,7 +1327,14 @@ class FlowerEvent {
 
     final sender = data['sender'];
     final quantity = data['quantity'];
+    final item = data['item'];
     return FlowerEvent(
+      itemCode: item is Map && item['code'] is String
+          ? item['code'] as String
+          : 'flower',
+      itemName: item is Map && item['name'] is String
+          ? item['name'] as String
+          : 'Flower',
       id: counter,
       senderName: nameOf(sender),
       senderAvatar: sender is Map ? sender['avatar_url'] as String? : null,
@@ -1429,7 +1441,7 @@ class _FlowerFloatState extends State<FlowerFloat>
               ),
             ),
             const SizedBox(width: 8),
-            Image.asset('asset/flower.png', width: 34, height: 34),
+            Image.asset(giftAssetFor(e.itemCode), width: 38, height: 38),
             const SizedBox(width: 4),
             Text(
               '×${e.quantity}',
@@ -1446,10 +1458,12 @@ class _FlowerFloatState extends State<FlowerFloat>
   }
 }
 
-// ---------- Flower gift bottom sheet ----------
+// ---------- Gift bottom sheet ----------
 
-// Opens the "send flowers" sheet. Returns true when flowers were sent.
-// The flower animation itself arrives through the socket (onFlower).
+// Opens the gift sheet: the flower and the other gifts, with 1x / 2x / 5x.
+// Tapping a gift sends it at once (no loading screen, like a comment) and the
+// sheet stays open so several gifts can follow each other. The animation
+// itself arrives through the socket (onFlower).
 Future<bool?> showFlowerGiftSheet(
   BuildContext context, {
   required int streamId,
@@ -1459,35 +1473,58 @@ Future<bool?> showFlowerGiftSheet(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => _FlowerGiftSheet(streamId: streamId, recipient: recipient),
+    builder: (_) => _GiftSheet(streamId: streamId, recipient: recipient),
   );
 }
 
-class _FlowerGiftSheet extends StatefulWidget {
+class _GiftSheet extends StatefulWidget {
   final int streamId;
   final ParticipantModel recipient;
 
-  const _FlowerGiftSheet({required this.streamId, required this.recipient});
+  const _GiftSheet({required this.streamId, required this.recipient});
 
   @override
-  State<_FlowerGiftSheet> createState() => _FlowerGiftSheetState();
+  State<_GiftSheet> createState() => _GiftSheetState();
 }
 
-class _FlowerGiftSheetState extends State<_FlowerGiftSheet> {
-  static const List<int> _quickAmounts = [1, 2, 5, 10, 50];
+class _GiftSheetState extends State<_GiftSheet> {
+  static const List<int> _multipliers = [1, 2, 5];
 
+  List<GiftItemModel> _items = GiftService.cachedItems ??
+      const [GiftItemModel.flower]; // the list is refreshed below
   WalletModel? _wallet;
   bool _loadingWallet = true;
-  bool _sending = false;
-  int _quantity = 1;
+  int _serverFlowers = 0; // the balance the server last told us
+  int _pendingCost = 0; // gifts on their way (taken off the shown balance)
+  int _multiplier = 1;
   String? _message;
-  // The same id is kept when a failed send is retried (see GiftService).
-  String? _requestId;
+  String? _lastSentCode; // the tile that just "pulsed"
+  int _sentFlash = 0; // "xN" shown on that tile
+  Timer? _flashTimer;
+
+  int get _flowersShown => _serverFlowers - _pendingCost;
 
   @override
   void initState() {
     super.initState();
     _loadWallet();
+    _loadItems();
+  }
+
+  @override
+  void dispose() {
+    _flashTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadItems() async {
+    try {
+      final items = await GiftService.getGiftItems();
+      if (!mounted) return;
+      setState(() => _items = items);
+    } catch (_) {
+      // Keep what is shown (the cached list or the plain flower).
+    }
   }
 
   Future<void> _loadWallet() async {
@@ -1497,6 +1534,7 @@ class _FlowerGiftSheetState extends State<_FlowerGiftSheet> {
       if (!mounted) return;
       setState(() {
         _wallet = wallet;
+        _serverFlowers = wallet.flowers;
         _loadingWallet = false;
         _message = null;
       });
@@ -1515,49 +1553,74 @@ class _FlowerGiftSheetState extends State<_FlowerGiftSheet> {
     });
   }
 
-  void _setQuantity(int value) {
+  // One tap = one gift sent. The balance changes on screen straight away and
+  // the request runs in the background (the server answer only corrects it).
+  void _tapGift(GiftItemModel item) {
+    if (_wallet == null) return; // the balance has not loaded yet
+    final cost = item.flowerCost * _multiplier;
+    if (_flowersShown < cost) {
+      setState(() => _message = 'You do not have enough flowers for this gift.');
+      return;
+    }
+    final quantity = _multiplier;
     setState(() {
-      _quantity = value.clamp(1, 1000);
-      _requestId = null; // a different gift
+      _pendingCost += cost;
       _message = null;
+      _sentFlash = _lastSentCode == item.code ? _sentFlash + quantity : quantity;
+      _lastSentCode = item.code;
     });
+    _flashTimer?.cancel();
+    _flashTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _lastSentCode = null);
+    });
+    _sendInBackground(item, quantity, cost);
   }
 
-  Future<void> _send() async {
-    if (_sending) return;
+  Future<void> _sendInBackground(
+      GiftItemModel item, int quantity, int cost) async {
+    // One id per tap. A network error retries with the SAME id, so the gift
+    // is never charged twice.
+    final requestId = const Uuid().v4();
+    ApiException? failure;
+    int? flowersLeft;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      try {
+        final result = await GiftService.sendFlowerGift(
+          streamId: widget.streamId,
+          recipientId: widget.recipient.id,
+          quantity: quantity,
+          requestId: requestId,
+          itemCode: item.code,
+        );
+        flowersLeft = result.flowersLeft;
+        failure = null;
+        break;
+      } on ApiException catch (e) {
+        failure = e;
+        if (e.statusCode != 0) break; // the server answered: do not retry
+        await Future<void>.delayed(const Duration(seconds: 1));
+      } catch (_) {
+        failure = ApiException('Could not send the gift. Please try again.',
+            statusCode: 400);
+        break;
+      }
+    }
+    if (!mounted) return;
+    final error = failure;
+    final left = flowersLeft;
     setState(() {
-      _sending = true;
-      _message = null;
+      _pendingCost -= cost;
+      if (left != null) {
+        // Several gifts can be in flight: the lowest answer is the latest.
+        _serverFlowers = left < _serverFlowers ? left : _serverFlowers;
+      } else if (error != null) {
+        _message = error.message;
+      }
     });
-    _requestId ??= const Uuid().v4();
-    try {
-      final result = await GiftService.sendFlowerGift(
-        streamId: widget.streamId,
-        recipientId: widget.recipient.id,
-        quantity: _quantity,
-        requestId: _requestId,
-      );
-      if (!mounted) return;
-      // Backend balance is the truth.
-      setState(() => _sending = false);
-      Navigator.pop(context, true);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Flowers sent. You have ${result.flowersLeft} left.'),
-      ));
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      // A network error keeps the request id so a retry is not charged twice.
-      if (e.statusCode != 0) _requestId = null;
-      setState(() {
-        _sending = false;
-        _message = e.message;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _sending = false;
-        _message = 'Could not send flowers. Please try again.';
-      });
+    if (error?.errorCode == 'insufficient_flowers' ||
+        error?.errorCode == 'item_unavailable') {
+      _loadWallet();
+      _loadItems();
     }
   }
 
@@ -1574,156 +1637,218 @@ class _FlowerGiftSheetState extends State<_FlowerGiftSheet> {
         ? r.fullName!
         : r.username;
     final wallet = _wallet;
-    final notEnough = wallet != null && wallet.flowers < _quantity;
+    final cheapest = _items.fold<int>(
+        1 << 30, (m, i) => i.flowerCost < m ? i.flowerCost : m);
+    final lowOnFlowers = wallet != null && _flowersShown < cheapest * _multiplier;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(
-          20, 12, 20, 20 + MediaQuery.of(context).viewPadding.bottom),
-      decoration: const BoxDecoration(
-        color: AppColors.darkSurface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+        padding: EdgeInsets.fromLTRB(
+            16, 12, 16, 16 + MediaQuery.of(context).viewPadding.bottom),
+        decoration: const BoxDecoration(
+          color: AppColors.darkSurface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.softGrey.withOpacity(0.5),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                UserAvatar(url: r.avatarUrl, name: name, radius: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Send a gift to',
+                          style: TextStyle(
+                              color: AppColors.softGrey, fontSize: 12)),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: AppColors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_loadingWallet)
+                  const TypingDots(color: AppColors.primaryPink)
+                else if (wallet != null)
+                  _balanceChip(Icons.local_florist_rounded,
+                      AppColors.primaryPink, '$_flowersShown'),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _buildItems(),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Text('Amount',
+                    style: TextStyle(color: AppColors.softGrey, fontSize: 13)),
+                const SizedBox(width: 12),
+                for (final m in _multipliers) ...[
+                  _multiplierChip(m),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+            if (_message != null) ...[
+              const SizedBox(height: 8),
+              Text(_message!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: AppColors.primaryPink, fontSize: 13)),
+            ],
+            if (lowOnFlowers)
+              TextButton(
+                onPressed: _openBuyFlowers,
+                child: const Text('Get Flowers',
+                    style: TextStyle(
+                        color: AppColors.primaryPink,
+                        fontWeight: FontWeight.bold)),
+              )
+            else
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Tap a gift to send it right away.',
+                    style: TextStyle(color: AppColors.softGrey, fontSize: 12)),
+              ),
+          ],
+        ),
+    );
+  }
+
+  // The gifts, four to a row.
+  Widget _buildItems() {
+    return LayoutBuilder(builder: (context, constraints) {
+      const gap = 8.0;
+      final tileWidth = (constraints.maxWidth - gap * 3) / 4;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
         children: [
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(
-              color: AppColors.softGrey.withOpacity(0.5),
-              borderRadius: BorderRadius.circular(2),
+          for (final item in _items)
+            SizedBox(width: tileWidth, child: _giftTile(item)),
+        ],
+      );
+    });
+  }
+
+  Widget _giftTile(GiftItemModel item) {
+    final flashing = _lastSentCode == item.code;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _tapGift(item),
+      child: AnimatedScale(
+        scale: flashing ? 1.08 : 1.0,
+        duration: const Duration(milliseconds: 120),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+          decoration: BoxDecoration(
+            color: AppColors.darkBackground,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: flashing
+                  ? AppColors.primaryPink
+                  : AppColors.softGrey.withOpacity(0.25),
+              width: flashing ? 2 : 1,
             ),
           ),
-          const SizedBox(height: 18),
-          Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              UserAvatar(url: r.avatarUrl, name: name, radius: 24),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              SizedBox(
+                height: 52,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
                   children: [
-                    const Text('Send flowers to',
-                        style: TextStyle(
-                            color: AppColors.softGrey, fontSize: 12)),
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: AppColors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold),
-                    ),
+                    Image.asset(giftAssetFor(item.code),
+                        width: 52, height: 52, fit: BoxFit.contain),
+                    if (flashing)
+                      Positioned(
+                        top: -4,
+                        right: -2,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryPink,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text('×$_sentFlash',
+                              style: const TextStyle(
+                                  color: AppColors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900)),
+                        ),
+                      ),
                   ],
                 ),
               ),
-              Image.asset('asset/flower.png', width: 44, height: 44),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (_loadingWallet)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: TypingDots(color: AppColors.primaryPink),
-            )
-          else if (wallet != null)
-            Row(
-              children: [
-                _balanceChip(Icons.local_florist_rounded, AppColors.primaryPink,
-                    '${wallet.flowers} flowers'),
-                const SizedBox(width: 10),
-                _balanceChip(Icons.monetization_on_rounded, AppColors.gold,
-                    '${wallet.coins} coins'),
-              ],
-            ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _quickAmounts.map((amount) {
-              final active = amount == _quantity;
-              return GestureDetector(
-                onTap: () => _setQuantity(amount),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? AppColors.primaryPink
-                        : AppColors.darkBackground,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                        color: active
-                            ? AppColors.primaryPink
-                            : AppColors.softGrey.withOpacity(0.4)),
-                  ),
-                  child: Text('×$amount',
-                      style: const TextStyle(
-                          color: AppColors.white,
-                          fontWeight: FontWeight.bold)),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              IconButton(
-                onPressed:
-                    _quantity > 1 ? () => _setQuantity(_quantity - 1) : null,
-                icon: const Icon(Icons.remove_circle_outline_rounded),
-                color: AppColors.white,
-                disabledColor: AppColors.softGrey.withOpacity(0.4),
-              ),
-              SizedBox(
-                width: 80,
-                child: Text(
-                  '×$_quantity',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: AppColors.gold,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w900),
-                ),
-              ),
-              IconButton(
-                onPressed: () => _setQuantity(_quantity + 1),
-                icon: const Icon(Icons.add_circle_outline_rounded),
-                color: AppColors.white,
-              ),
-            ],
-          ),
-          if (_message != null) ...[
-            const SizedBox(height: 6),
-            Text(_message!,
-                textAlign: TextAlign.center,
+              const SizedBox(height: 4),
+              Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                    color: AppColors.primaryPink, fontSize: 13)),
-          ],
-          if (notEnough) ...[
-            const SizedBox(height: 6),
-            const Text('You do not have enough flowers for this gift.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.softGrey, fontSize: 13)),
-            TextButton(
-              onPressed: _openBuyFlowers,
-              child: const Text('Get Flowers',
-                  style: TextStyle(
-                      color: AppColors.primaryPink,
-                      fontWeight: FontWeight.bold)),
-            ),
-          ],
-          const SizedBox(height: 10),
-          PinkButton(
-            text: 'Send ×$_quantity',
-            width: double.infinity,
-            loading: _sending,
-            onPressed:
-                (_loadingWallet || wallet == null || notEnough) ? null : _send,
+                    color: AppColors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.local_florist_rounded,
+                      color: AppColors.primaryPink, size: 12),
+                  const SizedBox(width: 2),
+                  Text('${item.flowerCost}',
+                      style: const TextStyle(
+                          color: AppColors.gold,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ],
           ),
-        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _multiplierChip(int amount) {
+    final active = amount == _multiplier;
+    return GestureDetector(
+      onTap: () => setState(() {
+        _multiplier = amount;
+        _message = null;
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+        decoration: BoxDecoration(
+          color: active ? AppColors.primaryPink : AppColors.darkBackground,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: active
+                  ? AppColors.primaryPink
+                  : AppColors.softGrey.withOpacity(0.4)),
+        ),
+        child: Text('${amount}x',
+            style: const TextStyle(
+                color: AppColors.white, fontWeight: FontWeight.bold)),
       ),
     );
   }
