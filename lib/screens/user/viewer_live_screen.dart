@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../model/comment_model.dart';
+import '../../model/live_invite_model.dart';
 import '../../model/live_stream_model.dart';
 import '../../model/participant_model.dart';
 import '../../model/user_model.dart';
@@ -92,6 +93,11 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   bool _mutedByHost = false; // I am a guest and the host muted my microphone
   bool _switchingCamera = false;
   Timer? _statusTimer; // asks the server now and then: is this live still on?
+  // The host's invitation to join the stage (Accept / Reject pop-up).
+  LiveInviteModel? _invite;
+  Timer? _inviteTimer; // the invitation disappears when it expires
+  bool _answeringInvite = false;
+  final Set<int> _followedIds = {}; // guests followed with the "+" on their tile
 
   @override
   void initState() {
@@ -219,6 +225,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     WidgetsBinding.instance.removeObserver(this);
     _emptyTimer?.cancel();
     _statusTimer?.cancel();
+    _inviteTimer?.cancel();
     ScreenAwake.release();
     VideoSdkService.onParticipantsChanged = null;
     VideoSdkService.onStreamChanged = null;
@@ -370,6 +377,9 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       _requestPending = false;
       _myRequestId = null;
       _selectedId = null;
+      _invite = null;
+      _answeringInvite = false;
+      _followedIds.clear();
       _following = stream.host?.isFollowing ?? false;
       _mutedByHost = false;
       _commentController.clear();
@@ -387,6 +397,9 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
 
       final details =
           await LiveStreamService.getLiveStreamDetails(streamId: stream.id);
+
+      // An invitation sent while the connection was down.
+      final pendingInvite = info['pending_invite'];
 
       final role = joined.role ?? 'viewer';
       final muted = joined.muted || info['muted'] == true;
@@ -427,6 +440,10 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
         _likeCount = (info['like_count'] as int?) ?? details.likeCount ?? 0;
         _connecting = false;
       });
+      if (pendingInvite is Map && role == 'viewer') {
+        _showInvite(
+            LiveInviteModel.fromJson(Map<String, dynamic>.from(pendingInvite)));
+      }
     } on ApiException catch (e) {
       await _enterFailed(e.message);
     } catch (e, st) {
@@ -545,6 +562,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       setState(() {
         _flowerCounter++;
         _flowers.add(FlowerEvent.fromSocket(data, _flowerCounter));
+        _stage = applyFlowerDiamonds(_stage, data);
       });
     });
 
@@ -591,6 +609,19 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       }
     });
 
+    // The host invited me to the stage.
+    LiveStreamService.onInviteNew((invite) {
+      if (!_isCurrent(generation) || invite.streamId != _stream.id) return;
+      if (_role != 'viewer') return;
+      _showInvite(invite);
+    });
+
+    // My invitation was answered (here or on another phone): close the pop-up.
+    LiveStreamService.onInviteUpdate((inviteId, status, user) {
+      if (!_isCurrent(generation)) return;
+      if (_invite?.id == inviteId) _dismissInvite();
+    });
+
     // Removed from the stage: back to receive-only.
     LiveStreamService.onRemovedFromStage(() async {
       if (!_isCurrent(generation)) return;
@@ -612,7 +643,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       if (!_isCurrent(generation)) return;
       try {
         final id = _stream.id;
-        await LiveStreamService.joinLiveStream(streamId: id);
+        final rejoined = await LiveStreamService.joinLiveStream(streamId: id);
         final info = await LiveStreamService.joinStreamRoom(streamId: id);
         final details =
             await LiveStreamService.getLiveStreamDetails(streamId: id);
@@ -621,12 +652,32 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
           _onServerEnded(id);
           return;
         }
+        // Away for too long: the stage spot was given up, so stop publishing.
+        if (_role == 'guest' && (rejoined.role ?? 'viewer') == 'viewer') {
+          try {
+            await VideoSdkService.updateRole('viewer');
+          } catch (_) {}
+          if (!_isCurrent(generation)) return;
+          VideoSdkService.presetMicLocked(false);
+          setState(() {
+            _role = 'viewer';
+            _mutedByHost = false;
+          });
+          _snack('You are back in the audience after the connection dropped.');
+        }
         final muted = info['muted'] == true;
-        if (muted != _mutedByHost) _applyMute(muted, announce: false);
+        if (muted != _mutedByHost && _role == 'guest') {
+          _applyMute(muted, announce: false);
+        }
         setState(() {
           if (details.participants.isNotEmpty) _stage = details.participants;
           _viewerCount = details.viewerCount;
         });
+        final pending = info['pending_invite'];
+        if (pending is Map && _role == 'viewer') {
+          _showInvite(
+              LiveInviteModel.fromJson(Map<String, dynamic>.from(pending)));
+        }
       } catch (_) {}
     });
   }
@@ -663,6 +714,148 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       setState(() => _requestPending = false);
       _snack('Could not join the stage. Please try again.');
     }
+  }
+
+  // ---------- Host invitation ----------
+
+  void _showInvite(LiveInviteModel invite) {
+    if (!mounted) return;
+    _inviteTimer?.cancel();
+    final seconds = invite.expiresIn < 1 ? 1 : invite.expiresIn;
+    _inviteTimer = Timer(Duration(seconds: seconds), _dismissInvite);
+    setState(() {
+      _invite = invite;
+      _answeringInvite = false;
+    });
+  }
+
+  void _dismissInvite() {
+    _inviteTimer?.cancel();
+    _inviteTimer = null;
+    if (!mounted || _invite == null) return;
+    setState(() {
+      _invite = null;
+      _answeringInvite = false;
+    });
+  }
+
+  // Accept: the server puts me on the stage at once; then the normal guest
+  // steps follow (permissions, guest token, camera and microphone on).
+  Future<void> _acceptInvite() async {
+    final invite = _invite;
+    if (invite == null || _answeringInvite) return;
+    final generation = _generation;
+    setState(() => _answeringInvite = true);
+    try {
+      await LiveStreamService.acceptInvite(
+          streamId: invite.streamId, inviteId: invite.id);
+      _dismissInvite();
+      if (!_isCurrent(generation)) return;
+      await _becomeGuest(generation);
+    } on ApiException catch (e) {
+      _snack(e.message);
+      _dismissInvite();
+    } catch (_) {
+      _snack('Could not accept the invitation. Please try again.');
+      if (mounted) setState(() => _answeringInvite = false);
+    }
+  }
+
+  // Reject: the host is told on the live screen.
+  Future<void> _rejectInvite() async {
+    final invite = _invite;
+    if (invite == null || _answeringInvite) return;
+    setState(() => _answeringInvite = true);
+    try {
+      await LiveStreamService.rejectInvite(
+          streamId: invite.streamId, inviteId: invite.id);
+    } catch (_) {
+      // Already answered or expired: nothing else to do.
+    }
+    _dismissInvite();
+  }
+
+  Widget _buildInviteCard() {
+    final invite = _invite!;
+    final host = invite.host ?? _stream.host;
+    final name = host == null ? 'The host' : _nameOf(host.fullName, host.username);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: BoxDecoration(
+        color: AppColors.darkSurface.withOpacity(0.96),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.primaryPink, width: 1.5),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          UserAvatar(url: host?.avatarUrl, name: name, radius: 26),
+          const SizedBox(height: 10),
+          Text(
+            '$name invited you to join the live',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+                color: AppColors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Your camera and microphone will go on.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.softGrey, fontSize: 12),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  onTap: _answeringInvite ? null : _rejectInvite,
+                  child: Container(
+                    height: 44,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(
+                          color: AppColors.softGrey.withOpacity(0.6)),
+                    ),
+                    child: const Center(
+                      child: Text('Reject',
+                          style: TextStyle(
+                              color: AppColors.white,
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  onTap: _answeringInvite ? null : _acceptInvite,
+                  child: Container(
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AppColors.deepPink,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Center(
+                      child: _answeringInvite
+                          ? const TypingDots(
+                              color: AppColors.white, dotSize: 5)
+                          : const Text('Accept',
+                              style: TextStyle(
+                                  color: AppColors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   // ---------- Muted by the host ----------
@@ -847,12 +1040,30 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     return null;
   }
 
+  // Tapping a person's video picks them and opens the flower sheet at once,
+  // so one tap is enough to send flowers to that guest (or the host).
   void _selectRecipient(ParticipantModel person) {
     if (person.id == _myId) {
       _snack('You cannot send flowers to yourself.');
       return;
     }
     setState(() => _selectedId = person.id);
+    _openFlowerSheet();
+  }
+
+  // The small "+" on a guest's tile.
+  Future<void> _followGuest(ParticipantModel person) async {
+    if (_followedIds.contains(person.id)) return;
+    setState(() => _followedIds.add(person.id)); // hide the "+" right away
+    try {
+      await FollowService.followUser(userId: person.id);
+    } on ApiException catch (e) {
+      _set(() => _followedIds.remove(person.id));
+      _snack(e.message);
+    } catch (_) {
+      _set(() => _followedIds.remove(person.id));
+      _snack('Could not follow. Please try again.');
+    }
   }
 
   Future<void> _openFlowerSheet() async {
@@ -1060,8 +1271,13 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
           LiveStageGrid(
             stage: _stage,
             myUserId: _myId,
-            selectedId: _recipient()?.id,
+            selectedId: _selectedId, // outline only a person who was tapped
             onTapTile: _selectRecipient,
+            onFollow: _followGuest,
+            followedIds: _followedIds,
+            // Keep the tiles below the header and above the comments.
+            topInset: 56,
+            bottomInset: 164,
           ),
           // Soft shade so the header stays readable on bright video.
           IgnorePointer(
@@ -1107,6 +1323,14 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
               ),
             ),
           ),
+          // The host's invitation to join the stage.
+          if (_invite != null)
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: 180,
+              child: _buildInviteCard(),
+            ),
         ],
       ),
     );

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../model/live_viewer_model.dart';
+import '../model/participant_model.dart';
 import '../model/user_model.dart';
 import '../screens/colors.dart';
 import '../service/api_service.dart';
@@ -13,10 +15,13 @@ String _displayName(UserModel u) =>
 
 // Small card opened when someone taps a commenter (or a person in the viewer
 // list): follow / unfollow, send a message, or open the full profile.
+// The host passes inviteStreamId to also get an "Invite to Live" button that
+// asks this person to join the stage.
 Future<void> showLiveUserSheet(
   BuildContext context, {
   required UserModel user,
   int? myId,
+  int? inviteStreamId,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -25,15 +30,18 @@ Future<void> showLiveUserSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
-    builder: (_) => _LiveUserSheet(user: user, myId: myId),
+    builder: (_) => _LiveUserSheet(
+        user: user, myId: myId, inviteStreamId: inviteStreamId),
   );
 }
 
 class _LiveUserSheet extends StatefulWidget {
   final UserModel user;
   final int? myId;
+  final int? inviteStreamId;
 
-  const _LiveUserSheet({required this.user, required this.myId});
+  const _LiveUserSheet(
+      {required this.user, required this.myId, this.inviteStreamId});
 
   @override
   State<_LiveUserSheet> createState() => _LiveUserSheetState();
@@ -43,6 +51,8 @@ class _LiveUserSheetState extends State<_LiveUserSheet> {
   bool? _following;
   int? _followers;
   bool _busy = false;
+  bool _inviting = false;
+  bool _invited = false;
 
   bool get _isMe => widget.myId != null && widget.myId == widget.user.id;
 
@@ -93,6 +103,34 @@ class _LiveUserSheetState extends State<_LiveUserSheet> {
       _snack(e is ApiException
           ? e.message
           : 'Could not update. Please try again.');
+    }
+  }
+
+  Future<void> _invite() async {
+    final streamId = widget.inviteStreamId;
+    if (streamId == null || _inviting || _invited) return;
+    setState(() => _inviting = true);
+    try {
+      await LiveStreamService.inviteViewer(
+          streamId: streamId, userId: widget.user.id);
+      if (!mounted) return;
+      setState(() {
+        _inviting = false;
+        _invited = true;
+      });
+      _snack('Invitation sent to ${_displayName(widget.user)}.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inviting = false;
+        // "You already invited this person" means it is waiting for them.
+        if (e is ApiException && e.errorCode == 'invite_pending') {
+          _invited = true;
+        }
+      });
+      _snack(e is ApiException
+          ? e.message
+          : 'Could not send the invitation. Please try again.');
     }
   }
 
@@ -175,6 +213,21 @@ class _LiveUserSheetState extends State<_LiveUserSheet> {
                 ],
               ),
             if (!_isMe) const SizedBox(height: 10),
+            if (!_isMe && widget.inviteStreamId != null) ...[
+              SizedBox(
+                width: double.infinity,
+                child: _sheetButton(
+                  label: _invited ? 'Invited' : 'Invite to Live',
+                  icon: _invited
+                      ? Icons.check_rounded
+                      : Icons.group_add_rounded,
+                  filled: !_invited,
+                  loading: _inviting,
+                  onTap: _invite,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             SizedBox(
               width: double.infinity,
               child: _sheetButton(
@@ -258,8 +311,9 @@ class _ViewersSheet extends StatefulWidget {
 }
 
 class _ViewersSheetState extends State<_ViewersSheet> {
-  List<UserModel>? _viewers;
+  List<LiveViewerModel>? _viewers;
   String? _error;
+  final Set<int> _inviting = {}; // invitations being sent right now
 
   @override
   void initState() {
@@ -274,7 +328,7 @@ class _ViewersSheetState extends State<_ViewersSheet> {
     });
     try {
       final viewers =
-          await LiveStreamService.getViewers(streamId: widget.streamId);
+          await LiveStreamService.getViewerList(streamId: widget.streamId);
       if (!mounted) return;
       setState(() => _viewers = viewers);
     } catch (e) {
@@ -332,6 +386,79 @@ class _ViewersSheetState extends State<_ViewersSheet> {
     );
   }
 
+  Future<void> _invite(LiveViewerModel viewer) async {
+    final id = viewer.user.id;
+    if (_inviting.contains(id)) return;
+    setState(() => _inviting.add(id));
+    String? failure;
+    bool invited = false;
+    try {
+      await LiveStreamService.inviteViewer(
+          streamId: widget.streamId, userId: id);
+      invited = true;
+    } catch (e) {
+      if (e is ApiException && e.errorCode == 'invite_pending') {
+        invited = true; // it is already waiting for them
+      }
+      failure = e is ApiException
+          ? e.message
+          : 'Could not send the invitation. Please try again.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _inviting.remove(id);
+      if (invited) {
+        final list = _viewers;
+        if (list != null) {
+          final i = list.indexWhere((v) => v.user.id == id);
+          if (i >= 0) {
+            list[i] = LiveViewerModel(
+                user: list[i].user, role: list[i].role, invited: true);
+          }
+        }
+      }
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          content: Text(failure ??
+              'Invitation sent to ${_displayName(viewer.user)}.')));
+  }
+
+  // Invite button, "Invited" while waiting, or "On stage" for a guest.
+  Widget _inviteAction(LiveViewerModel viewer) {
+    if (viewer.isGuest) {
+      return const Text('On stage',
+          style: TextStyle(color: AppColors.softGrey, fontSize: 12));
+    }
+    final busy = _inviting.contains(viewer.user.id);
+    final invited = viewer.invited;
+    return GestureDetector(
+      onTap: (busy || invited) ? null : () => _invite(viewer),
+      child: Container(
+        width: 78,
+        height: 32,
+        decoration: BoxDecoration(
+          color: invited ? Colors.transparent : AppColors.deepPink,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+              color: invited
+                  ? AppColors.softGrey.withOpacity(0.5)
+                  : AppColors.deepPink),
+        ),
+        child: Center(
+          child: busy
+              ? const TypingDots(color: AppColors.white, dotSize: 4)
+              : Text(invited ? 'Invited' : 'Invite',
+                  style: TextStyle(
+                      color: invited ? AppColors.softGrey : AppColors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold)),
+        ),
+      ),
+    );
+  }
+
   Widget _buildList() {
     if (_error != null) {
       return Center(
@@ -353,10 +480,12 @@ class _ViewersSheetState extends State<_ViewersSheet> {
     return ListView.builder(
       itemCount: viewers.length,
       itemBuilder: (context, index) {
-        final user = viewers[index];
+        final viewer = viewers[index];
+        final user = viewer.user;
         final name = _displayName(user);
         return ListTile(
           leading: UserAvatar(url: user.avatarUrl, name: name, radius: 20),
+          trailing: _inviteAction(viewer),
           title: Text(name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -364,12 +493,101 @@ class _ViewersSheetState extends State<_ViewersSheet> {
                   color: AppColors.white, fontWeight: FontWeight.w600)),
           subtitle: Text('@${user.username}',
               style: const TextStyle(color: AppColors.softGrey, fontSize: 12)),
-          onTap: () =>
-              showLiveUserSheet(context, user: user, myId: widget.myId),
+          onTap: () => showLiveUserSheet(context,
+              user: user, myId: widget.myId, inviteStreamId: widget.streamId),
         );
       },
     );
   }
+}
+
+// Host: opened when the host taps a guest's video tile. Everything the host
+// can do with that guest in one place (the tiles are too small for buttons).
+Future<void> showGuestActionsSheet(
+  BuildContext context, {
+  required ParticipantModel guest,
+  required bool muted,
+  required VoidCallback onSendFlowers,
+  required VoidCallback onToggleMute,
+  required VoidCallback onRemove,
+  required VoidCallback onViewProfile,
+}) {
+  final name = (guest.fullName != null && guest.fullName!.isNotEmpty)
+      ? guest.fullName!
+      : guest.username;
+  Widget action(
+      {required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      Color? color}) {
+    return ListTile(
+      leading: Icon(icon, color: color ?? AppColors.white),
+      title: Text(label,
+          style: TextStyle(
+              color: color ?? AppColors.white, fontWeight: FontWeight.w600)),
+      onTap: () {
+        Navigator.of(context).pop();
+        onTap();
+      },
+    );
+  }
+
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: AppColors.darkSurface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+    ),
+    builder: (_) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 14, 8, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 5,
+              decoration: BoxDecoration(
+                color: AppColors.softGrey.withOpacity(0.4),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(height: 14),
+            UserAvatar(url: guest.avatarUrl, name: name, radius: 30),
+            const SizedBox(height: 8),
+            Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: AppColors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold)),
+            Text('@${guest.username}',
+                style:
+                    const TextStyle(color: AppColors.softGrey, fontSize: 12)),
+            const SizedBox(height: 6),
+            action(
+                icon: Icons.local_florist_rounded,
+                label: 'Send flowers',
+                onTap: onSendFlowers),
+            action(
+                icon: muted ? Icons.mic_rounded : Icons.mic_off_rounded,
+                label: muted ? 'Unmute microphone' : 'Mute microphone',
+                onTap: onToggleMute),
+            action(
+                icon: Icons.person_rounded,
+                label: 'View profile',
+                onTap: onViewProfile),
+            action(
+                icon: Icons.logout_rounded,
+                label: 'Remove from stage',
+                color: AppColors.deepPink,
+                onTap: onRemove),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 // Floating card that offers to go back to a live stream that is still running

@@ -114,6 +114,21 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   // server says the live is over, even if the event never arrived.
   Future<void> _checkStillLive() async {
     if (!_isLive || _ending || _finishing || !mounted) return;
+    // The heartbeat tells the server "the host is still here" (this is what
+    // keeps the live from being ended by mistake) and says if it ended.
+    final id = _streamId;
+    if (id != null) {
+      try {
+        final status = await LiveStreamService.sendHeartbeat(streamId: id);
+        if (status == 'ended') {
+          _isLive = false;
+          if (mounted && !_ending) _finish('This live stream has ended.');
+        }
+        return;
+      } catch (_) {
+        // Fall through: the next check below also reaches the server.
+      }
+    }
     try {
       final active = await LiveStreamService.getMyActiveStream();
       if (active == null || active.id != _streamId) {
@@ -331,6 +346,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       setState(() {
         _flowerCounter++;
         _flowers.add(FlowerEvent.fromSocket(data, _flowerCounter));
+        _stage = applyFlowerDiamonds(_stage, data);
       });
     });
 
@@ -366,6 +382,19 @@ class _HostLiveScreenState extends State<HostLiveScreen>
           _requests.add(request);
         }
       });
+    });
+
+    // A viewer answered an invitation. Rejecting is told on the live screen.
+    LiveStreamService.onInviteUpdate((inviteId, status, user) {
+      if (!_isCurrent(generation)) return;
+      final name = user == null ? 'The viewer' : _nameOf(user.fullName, user.username);
+      if (status == 'rejected') {
+        _snack('$name declined your invitation.');
+      } else if (status == 'accepted') {
+        _snack('$name joined your live.');
+        _refreshStage();
+        _loadRequests();
+      }
     });
 
     // The stream was ended from somewhere else.
@@ -475,14 +504,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       _stage = [
         for (final p in _stage)
           if (changes.containsKey(p.id) && p.role != 'host')
-            ParticipantModel(
-              id: p.id,
-              username: p.username,
-              fullName: p.fullName,
-              avatarUrl: p.avatarUrl,
-              role: p.role,
-              muted: changes[p.id]!,
-            )
+            p.copyWith(muted: changes[p.id]!)
           else
             p,
       ];
@@ -588,8 +610,32 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     showViewersSheet(context, streamId: id, myId: _myId);
   }
 
+  // Tapping a comment opens the person's card, with an Invite to Live button.
   void _openCommenter(UserModel user) {
-    showLiveUserSheet(context, user: user, myId: _myId);
+    showLiveUserSheet(context,
+        user: user, myId: _myId, inviteStreamId: _isLive ? _streamId : null);
+  }
+
+  // Tapping a guest's video opens everything the host can do with that guest.
+  void _onTapTile(ParticipantModel person) {
+    if (person.id == _myId || person.role != 'guest') return;
+    showGuestActionsSheet(
+      context,
+      guest: person,
+      muted: person.muted,
+      onSendFlowers: () {
+        setState(() => _selectedId = person.id);
+        _openFlowerSheet();
+      },
+      onToggleMute: () => _toggleGuestMute(person),
+      onRemove: () => _removeGuest(person),
+      onViewProfile: () => Navigator.of(context).pushNamed('/public-profile',
+          arguments: UserModel(
+              id: person.id,
+              username: person.username,
+              fullName: person.fullName,
+              avatarUrl: person.avatarUrl)),
+    );
   }
 
   // ---------- Flowers ----------
@@ -605,14 +651,6 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     }
     if (guests.length == 1) return guests.first;
     return null;
-  }
-
-  void _selectRecipient(ParticipantModel person) {
-    if (person.id == _myId) {
-      _snack('You cannot send flowers to yourself.');
-      return;
-    }
-    setState(() => _selectedId = person.id);
   }
 
   Future<void> _openFlowerSheet() async {
@@ -836,6 +874,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
                 controller: _commentController,
                 onSend: _sendComment,
                 onFlower: _openFlowerSheet,
+                onInvite: _openViewers, // viewers list with an Invite button each
               ),
             ),
           ],
@@ -896,10 +935,11 @@ class _HostLiveScreenState extends State<HostLiveScreen>
           LiveStageGrid(
             stage: _stage,
             myUserId: _myId,
-            selectedId: _recipient()?.id,
-            onTapTile: _selectRecipient,
-            onRemoveGuest: _removeGuest,
-            onToggleMute: _toggleGuestMute,
+            selectedId: _selectedId, // outline only a person who was tapped
+            onTapTile: _onTapTile,
+            // Keep the tiles below the header and above the comments.
+            topInset: 56,
+            bottomInset: 164,
           ),
           IgnorePointer(
             child: Container(

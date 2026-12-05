@@ -4,7 +4,9 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../model/comment_model.dart';
 import '../model/join_request_model.dart';
+import '../model/live_invite_model.dart';
 import '../model/live_stream_model.dart';
+import '../model/live_viewer_model.dart';
 import '../model/participant_model.dart';
 import '../model/user_model.dart';
 import 'api_service.dart';
@@ -79,6 +81,55 @@ class LiveStreamService {
       users.add(UserModel.fromJson(Map<String, dynamic>.from(item)));
     }
     return users;
+  }
+
+  // Host only: the same people with their role and whether an invitation is
+  // waiting for their answer (for the Invite / Invited buttons).
+  static Future<List<LiveViewerModel>> getViewerList(
+      {required int streamId}) async {
+    final response = await ApiService.get('/live/streams/$streamId/viewers');
+    final viewers = <LiveViewerModel>[];
+    for (var item in response['data']['viewers']) {
+      viewers.add(LiveViewerModel.fromJson(Map<String, dynamic>.from(item)));
+    }
+    return viewers;
+  }
+
+  // Sent every few seconds from the live screen. For the host it proves the
+  // app is still there (so the stream is never ended by mistake); for a
+  // viewer it puts them back after a dropped connection. Returns the stream
+  // status ("live", "created" or "ended").
+  static Future<String> sendHeartbeat({required int streamId}) async {
+    final response = await ApiService.post('/live/streams/$streamId/heartbeat');
+    return (response['data']?['status'] ?? 'live').toString();
+  }
+
+  // Host: invites a viewer to the stage. They get an Accept / Reject pop-up.
+  static Future<LiveInviteModel> inviteViewer({
+    required int streamId,
+    required int userId,
+  }) async {
+    final response = await ApiService.post('/live/streams/$streamId/invites',
+        body: {'user_id': userId});
+    return LiveInviteModel.fromJson(
+        Map<String, dynamic>.from(response['data']['invite']));
+  }
+
+  // Invited viewer. After this the viewer is a guest on the server: call
+  // joinLiveStream() again to get the guest role and token.
+  static Future<void> acceptInvite({
+    required int streamId,
+    required int inviteId,
+  }) async {
+    await ApiService.post('/live/streams/$streamId/invites/$inviteId/accept');
+  }
+
+  // Invited viewer. The host is told on the live screen.
+  static Future<void> rejectInvite({
+    required int streamId,
+    required int inviteId,
+  }) async {
+    await ApiService.post('/live/streams/$streamId/invites/$inviteId/reject');
   }
 
   // Host only: mute or unmute the microphone of one guest on the stage.
@@ -322,7 +373,8 @@ class LiveStreamService {
     _listen('comment:new', (data) => callback(CommentModel.fromJson(data)));
   }
 
-  // Payload keys: gift_id, stream_id, quantity, sender, recipient, created_at.
+  // Payload keys: gift_id, stream_id, quantity, sender, recipient,
+  // recipient_diamonds (the recipient's new total for this live), created_at.
   static void onFlower(void Function(Map<String, dynamic> flower) callback) {
     _listen('flower:new', callback);
   }
@@ -385,6 +437,30 @@ class LiveStreamService {
       void Function(int requestId, String status) callback) {
     _listen('join_request:update', (data) {
       callback(data['request_id'], data['status']);
+    });
+  }
+
+  // Viewer: the host invited you to the stage.
+  static void onInviteNew(void Function(LiveInviteModel invite) callback) {
+    _listen('invite:new', (data) {
+      callback(LiveInviteModel.fromJson(
+          Map<String, dynamic>.from(data['invite'])));
+    });
+  }
+
+  // Host: an invitation was accepted or rejected (status), and the person
+  // it was for. Viewer: your invitation was answered on another screen.
+  static void onInviteUpdate(
+      void Function(int inviteId, String status, UserModel? user)
+          callback) {
+    _listen('invite:update', (data) {
+      callback(
+        data['invite_id'],
+        (data['status'] ?? '').toString(),
+        data['user'] == null
+            ? null
+            : UserModel.fromJson(Map<String, dynamic>.from(data['user'])),
+      );
     });
   }
 
