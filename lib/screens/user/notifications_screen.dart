@@ -320,6 +320,10 @@ class _NotificationsScreenState extends State<NotificationsScreen>
         return Icons.cancel_rounded;
       case 'removed_from_stream':
         return Icons.videocam_off_rounded;
+      case 'live_invite':
+        return Icons.group_add_rounded;
+      case 'live_invite_rejected':
+        return Icons.person_off_rounded;
       case 'post_like':
         return Icons.favorite_rounded;
       case 'post_comment':

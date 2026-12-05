@@ -10,6 +10,8 @@ import 'screens/user/balance_screen.dart';
 import 'screens/user/buy_coins_screen.dart';
 import 'screens/user/buy_flowers_screen.dart';
 import 'screens/user/create_post_screen.dart';
+import 'screens/user/edit_profile_screen.dart';
+import 'model/profile_model.dart';
 import 'screens/user/add_payment_method_screen.dart';
 import 'screens/user/host_live_screen.dart';
 import 'screens/user/payout_screen.dart';
@@ -151,6 +153,11 @@ class ModelLiveApp extends StatelessWidget {
         break;
       case '/personal-profile':
         page = const MainScreen(initialIndex: 3);
+        break;
+      case '/edit-profile':
+        final profileArg = settings.arguments;
+        page = EditProfileScreen(
+            profile: profileArg is ProfileModel ? profileArg : null);
         break;
       case '/balance':
         page = const BalanceScreen();

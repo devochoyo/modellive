@@ -425,6 +425,22 @@ String formatCompactCount(int n) {
   return n.toString();
 }
 
+// A flower arrived ("flower:new"): the recipient's tile shows their new total
+// of diamonds for this live (recipient_diamonds, sent by the server).
+List<ParticipantModel> applyFlowerDiamonds(
+    List<ParticipantModel> stage, Map<String, dynamic> flower) {
+  final total = flower['recipient_diamonds'];
+  final recipient = flower['recipient'];
+  if (total is! num || recipient is! Map || recipient['id'] is! int) {
+    return stage;
+  }
+  final recipientId = recipient['id'] as int;
+  return [
+    for (final p in stage)
+      if (p.id == recipientId) p.copyWith(diamonds: total.toInt()) else p,
+  ];
+}
+
 // Finds the real VideoSDK participant for a person on stage.
 // Both live screens join the video room with the user's id as the display
 // name, so the stage list from the backend can be matched to the video feeds.
@@ -485,19 +501,53 @@ class LiveActionButton extends StatelessWidget {
   }
 }
 
-// The people on stage as real video. 1 person fills the area, 2 sit side by
-// side, 3 or more use a grid (up to 9 including the host).
+// 999 -> 999, 1000 -> 1.0K, 1234 -> 1.23K, 12345 -> 12.3K, 123456 -> 123K,
+// 1200000 -> 1.20M. The same style TikTok shows on each guest's tile:
+// three digits that matter, cut (never rounded up) so 1999 is 1.99K.
+String formatDiamondCount(int n) {
+  if (n < 0) n = 0;
+  String shorten(int value, int unit, String suffix) {
+    final whole = value ~/ unit;
+    if (whole >= 100) return '$whole$suffix';
+    final decimals = whole >= 10 ? 1 : 2;
+    final scale = decimals == 1 ? 10 : 100;
+    final cut = ((value * scale) ~/ unit); // value / unit, cut to `decimals`
+    var text = (cut / scale).toStringAsFixed(decimals);
+    // 1.20K shows as 1.2K and 1.00K as 1.0K (always at least one decimal).
+    if (decimals == 2 && text.endsWith('0')) {
+      text = text.substring(0, text.length - 1);
+    }
+    return '$text$suffix';
+  }
+
+  if (n >= 1000000) return shorten(n, 1000000, 'M');
+  if (n >= 1000) return shorten(n, 1000, 'K');
+  return n.toString();
+}
+
+// The people on stage as real video, laid out like TikTok live:
+//  - 1 person fills the area;
+//  - 2 people sit side by side;
+//  - 3 to 6 people are tall tiles in a grid (3 across, 2 rows for 6);
+//  - 7 to 9 people: the host is one big tile on the left and the guests are
+//    small tiles in two columns on the right.
+// Every guest tile shows the diamonds that guest received in this live, the
+// host tile shows a "Host" badge. Tapping a tile calls onTapTile.
 class LiveStageGrid extends StatelessWidget {
   final List<ParticipantModel> stage;
   final int? myUserId;
   final int? selectedId; // the flower recipient (pink outline)
   final void Function(ParticipantModel person) onTapTile;
-  // Host only: shows a remove button on guest tiles.
-  final void Function(ParticipantModel guest)? onRemoveGuest;
-  // Host only: shows a mute / unmute microphone button on guest tiles.
-  final void Function(ParticipantModel guest)? onToggleMute;
   // Everyone the host muted (a small crossed-out microphone is shown).
   final Set<int> mutedIds;
+  // Viewer screen: shows the small "+" (follow) on guest tiles. Tapping it
+  // calls onFollow; people in followedIds no longer show it.
+  final void Function(ParticipantModel person)? onFollow;
+  final Set<int> followedIds;
+  // Keeps the tiles clear of the header at the top and of the comments and
+  // buttons at the bottom (not used when only one person is on stage).
+  final double topInset;
+  final double bottomInset;
 
   const LiveStageGrid({
     super.key,
@@ -505,79 +555,151 @@ class LiveStageGrid extends StatelessWidget {
     required this.myUserId,
     required this.selectedId,
     required this.onTapTile,
-    this.onRemoveGuest,
-    this.onToggleMute,
     this.mutedIds = const {},
+    this.onFollow,
+    this.followedIds = const {},
+    this.topInset = 0,
+    this.bottomInset = 0,
   });
+
+  static const double _gap = 3;
+  // A TikTok tile in the grid is a little taller than it is wide.
+  static const double _gridAspect = 0.69; // width / height
+  // The small tiles beside the big host tile are almost square.
+  static const double _smallAspect = 1.03;
 
   @override
   Widget build(BuildContext context) {
-    final people = stage.take(9).toList();
+    // The host first, then the guests in the order the server gave.
+    final people = <ParticipantModel>[
+      ...stage.where((p) => p.role == 'host'),
+      ...stage.where((p) => p.role != 'host'),
+    ].take(9).toList();
     if (people.isEmpty) return const SizedBox.shrink();
 
     if (people.length == 1) return _tile(people[0]);
 
-    // Two people: two portrait 9:16 tiles side by side (like TikTok live),
-    // centred in the area instead of two thin full-height strips.
-    if (people.length == 2) {
-      return LayoutBuilder(builder: (context, c) {
-        const gap = 4.0;
-        double w = (c.maxWidth - gap) / 2;
-        double h = w * 16 / 9;
-        if (h > c.maxHeight) {
-          h = c.maxHeight;
-          w = h * 9 / 16;
-        }
-        return Center(
-          child: SizedBox(
-            width: w * 2 + gap,
-            height: h,
-            child: Row(
-              children: [
-                SizedBox(width: w, height: h, child: _tile(people[0])),
-                const SizedBox(width: gap),
-                SizedBox(width: w, height: h, child: _tile(people[1])),
-              ],
-            ),
-          ),
-        );
-      });
-    }
+    return Padding(
+      padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+      child: LayoutBuilder(builder: (context, c) {
+        if (people.length == 2) return _twoPeople(people, c);
+        if (people.length <= 6) return _evenGrid(people, c);
+        return _hostBig(people, c);
+      }),
+    );
+  }
 
-    final columns = people.length <= 4 ? 2 : 3;
+  // Two portrait 9:16 tiles side by side, centred in the area.
+  Widget _twoPeople(List<ParticipantModel> people, BoxConstraints c) {
+    double w = (c.maxWidth - _gap) / 2;
+    double h = w * 16 / 9;
+    if (h > c.maxHeight) {
+      h = c.maxHeight;
+      w = h * 9 / 16;
+    }
+    return Center(
+      child: SizedBox(
+        width: w * 2 + _gap,
+        height: h,
+        child: Row(
+          children: [
+            SizedBox(width: w, height: h, child: _tile(people[0])),
+            const SizedBox(width: _gap),
+            SizedBox(width: w, height: h, child: _tile(people[1])),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 3 people: one row of three. 4: 2 x 2. 5 and 6: three across, two rows
+  // (a short last row is centred).
+  Widget _evenGrid(List<ParticipantModel> people, BoxConstraints c) {
+    final columns = people.length == 4 ? 2 : 3;
+    final rowCount = (people.length / columns).ceil();
+    double w = (c.maxWidth - _gap * (columns - 1)) / columns;
+    double h = w / _gridAspect;
+    final totalHeight = h * rowCount + _gap * (rowCount - 1);
+    if (totalHeight > c.maxHeight && c.maxHeight > 0) {
+      final scale = (c.maxHeight - _gap * (rowCount - 1)) / (h * rowCount);
+      w *= scale;
+      h *= scale;
+    }
     final rows = <Widget>[];
     for (int start = 0; start < people.length; start += columns) {
       final cells = <Widget>[];
-      for (int i = 0; i < columns; i++) {
-        if (i > 0) cells.add(const SizedBox(width: 4));
-        final index = start + i;
-        cells.add(Expanded(
-          child: index < people.length
-              ? _tile(people[index])
-              : const SizedBox.shrink(),
-        ));
+      for (int i = start; i < start + columns && i < people.length; i++) {
+        if (cells.isNotEmpty) cells.add(const SizedBox(width: _gap));
+        cells.add(SizedBox(width: w, height: h, child: _tile(people[i])));
       }
-      if (rows.isNotEmpty) rows.add(const SizedBox(height: 4));
-      rows.add(Expanded(child: Row(children: cells)));
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
+      rows.add(Row(mainAxisAlignment: MainAxisAlignment.center, children: cells));
     }
-    return Column(children: rows);
+    return Center(
+      child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+    );
+  }
+
+  // 7 to 9 people: the host is a big tile (two columns wide) on the left,
+  // the guests are small tiles in two columns on the right.
+  Widget _hostBig(List<ParticipantModel> people, BoxConstraints c) {
+    final guests = people.sublist(1);
+    final rowCount = (guests.length / 2).ceil();
+    double colW = (c.maxWidth - _gap * 3) / 4;
+    double smallH = colW / _smallAspect;
+    final totalHeight = smallH * rowCount + _gap * (rowCount - 1);
+    if (totalHeight > c.maxHeight && c.maxHeight > 0) {
+      final scale = (c.maxHeight - _gap * (rowCount - 1)) / (smallH * rowCount);
+      colW *= scale;
+      smallH *= scale;
+    }
+    final bigW = colW * 2 + _gap;
+    final bigH = smallH * rowCount + _gap * (rowCount - 1);
+
+    final rightRows = <Widget>[];
+    for (int start = 0; start < guests.length; start += 2) {
+      final cells = <Widget>[
+        SizedBox(width: colW, height: smallH, child: _tile(guests[start])),
+        const SizedBox(width: _gap),
+        start + 1 < guests.length
+            ? SizedBox(width: colW, height: smallH, child: _tile(guests[start + 1]))
+            : SizedBox(width: colW, height: smallH),
+      ];
+      if (rightRows.isNotEmpty) rightRows.add(const SizedBox(height: _gap));
+      rightRows.add(Row(children: cells));
+    }
+
+    return Center(
+      child: SizedBox(
+        width: bigW + _gap + colW * 2 + _gap,
+        height: bigH,
+        child: Row(
+          children: [
+            SizedBox(width: bigW, height: bigH, child: _tile(people[0])),
+            const SizedBox(width: _gap),
+            Column(children: rightRows),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _tile(ParticipantModel person) {
     final isMe = person.id == myUserId;
+    final isHost = person.role == 'host';
     return _LiveTile(
+      key: ValueKey('tile-${person.id}'),
       person: person,
       myUserId: myUserId,
       isMe: isMe,
       selected: person.id == selectedId,
       onTap: () => onTapTile(person),
-      onRemove: (onRemoveGuest != null && person.role == 'guest' && !isMe)
-          ? () => onRemoveGuest!(person)
-          : null,
-      muted: person.role != 'host' &&
-          (person.muted || mutedIds.contains(person.id)),
-      onToggleMute: (onToggleMute != null && person.role == 'guest' && !isMe)
-          ? () => onToggleMute!(person)
+      muted: !isHost && (person.muted || mutedIds.contains(person.id)),
+      onFollow: (onFollow != null &&
+              !isHost &&
+              !isMe &&
+              !followedIds.contains(person.id))
+          ? () => onFollow!(person)
           : null,
     );
   }
@@ -592,19 +714,18 @@ class _LiveTile extends StatefulWidget {
   final bool isMe;
   final bool selected;
   final VoidCallback onTap;
-  final VoidCallback? onRemove;
   final bool muted;
-  final VoidCallback? onToggleMute;
+  final VoidCallback? onFollow; // the small "+" on the name label
 
   const _LiveTile({
+    super.key,
     required this.person,
     required this.myUserId,
     required this.isMe,
     required this.selected,
     required this.onTap,
-    required this.onRemove,
     this.muted = false,
-    this.onToggleMute,
+    this.onFollow,
   });
 
   @override
@@ -708,9 +829,8 @@ class _LiveTileState extends State<_LiveTile> {
       isMe: widget.isMe,
       selected: widget.selected,
       onTap: widget.onTap,
-      onRemove: widget.onRemove,
       muted: widget.muted,
-      onToggleMute: widget.onToggleMute,
+      onFollow: widget.onFollow,
     );
   }
 }
@@ -723,9 +843,8 @@ class _LiveTileView extends StatelessWidget {
   final bool isMe;
   final bool selected;
   final VoidCallback onTap;
-  final VoidCallback? onRemove;
   final bool muted;
-  final VoidCallback? onToggleMute;
+  final VoidCallback? onFollow;
 
   const _LiveTileView({
     required this.person,
@@ -735,9 +854,8 @@ class _LiveTileView extends StatelessWidget {
     required this.isMe,
     required this.selected,
     required this.onTap,
-    required this.onRemove,
     this.muted = false,
-    this.onToggleMute,
+    this.onFollow,
   });
 
   @override
@@ -746,16 +864,18 @@ class _LiveTileView extends StatelessWidget {
         ? person.fullName!
         : person.username;
     final renderer = this.renderer;
+    final isHost = person.role == 'host';
 
     return LayoutBuilder(builder: (context, constraints) {
-      final tileHeight = constraints.maxHeight;
-      return GestureDetector(
-      onTap: onTap,
-      child: Stack(
+      // Small tiles (next to the big host tile) use smaller text and icons.
+      final compact = constraints.maxWidth < 120;
+      final pad = compact ? 4.0 : 6.0;
+      final radius = compact ? 8.0 : 10.0;
+      return Stack(
         fit: StackFit.expand,
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(radius),
             child: Container(
               color: AppColors.darkSurface,
               child: Stack(
@@ -763,7 +883,7 @@ class _LiveTileView extends StatelessWidget {
                 children: [
                   if (renderer != null)
                     RTCVideoView(
-                      renderer!,
+                      renderer,
                       key: ValueKey(renderer.hashCode),
                       // Only the front camera is mirrored (like a selfie).
                       mirror: isMe && VideoSdkService.isFrontCamera,
@@ -775,139 +895,211 @@ class _LiveTileView extends StatelessWidget {
                     Container(
                       color: AppColors.darkSurface,
                       child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            UserAvatar(
-                                url: person.avatarUrl, name: name, radius: 30),
-                            const SizedBox(height: 8),
-                            Text(
-                              renderer == null
-                                  ? 'Camera off'
-                                  : 'Connecting camera...',
-                              style: const TextStyle(
-                                  color: AppColors.softGrey, fontSize: 12),
-                            ),
-                          ],
-                        ),
+                        child: UserAvatar(
+                            url: person.avatarUrl,
+                            name: name,
+                            radius: compact ? 18 : 30),
                       ),
                     ),
                 ],
               ),
             ),
           ),
-          // Name label.
-          Positioned(
-            left: 8,
-            bottom: 8,
-            right: 8,
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.5),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  person.role == 'host' ? '$name · Host' : name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      color: AppColors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600),
-                ),
-              ),
+          // The tap layer sits ABOVE the video. The video is drawn by a native
+          // view that can swallow touches, so a tap handler underneath it (or
+          // on a parent) was unreliable. This layer always receives the tap.
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: const SizedBox.expand(),
             ),
           ),
-          // A crossed-out microphone on everybody the host muted.
-          if (muted)
-            Positioned(
-              top: 56,
-              right: 6,
-              child: Container(
-                width: 26,
-                height: 26,
-                decoration: const BoxDecoration(
-                  color: AppColors.deepPink,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.mic_off_rounded,
-                    color: AppColors.white, size: 15),
-              ),
+          // Top left: the "Host" badge, or the diamonds this guest received.
+          Positioned(
+            top: pad,
+            left: pad,
+            child: IgnorePointer(
+              child: isHost
+                  ? _HostBadge(compact: compact)
+                  : _DiamondChip(count: person.diamonds, compact: compact),
             ),
-          // Host: mute / unmute this guest's microphone.
-          if (onToggleMute != null)
+          ),
+          // Top right: who the flowers go to.
+          if (selected)
             Positioned(
-              bottom: tileHeight > 230 ? 160 : 44,
-              right: 40,
-              child: GestureDetector(
-                onTap: onToggleMute,
+              top: pad,
+              right: pad,
+              child: IgnorePointer(
                 child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: muted
-                        ? AppColors.deepPink
-                        : Colors.black.withOpacity(0.6),
+                  padding: EdgeInsets.all(compact ? 3 : 4),
+                  decoration: const BoxDecoration(
+                    color: AppColors.primaryPink,
                     shape: BoxShape.circle,
                   ),
-                  child: Icon(
-                      muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                      color: AppColors.white,
-                      size: 17),
+                  child: Image.asset('asset/flower.png',
+                      width: compact ? 11 : 15, height: compact ? 11 : 15),
                 ),
               ),
             ),
-          // Above the comment area and below the header / request cards.
-          if (onRemove != null)
-            Positioned(
-              bottom: tileHeight > 230 ? 160 : 44,
-              right: 6,
-              child: GestureDetector(
-                onTap: onRemove,
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.6),
-                    shape: BoxShape.circle,
+          // Bottom: name label (with the "+" follow button) and the muted mic.
+          Positioned(
+            left: pad,
+            right: pad,
+            bottom: pad,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Container(
+                    padding: EdgeInsets.only(
+                        left: compact ? 6 : 8,
+                        right: (onFollow != null && !compact) ? 3 : (compact ? 6 : 8),
+                        top: 2,
+                        bottom: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.5),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: AppColors.white,
+                                fontSize: compact ? 9 : 11,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        if (onFollow != null && !compact) ...[
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: onFollow,
+                            behavior: HitTestBehavior.opaque,
+                            child: Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.25),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.add_rounded,
+                                  color: AppColors.white, size: 14),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                  child: const Icon(Icons.close_rounded,
-                      color: AppColors.white, size: 18),
                 ),
-              ),
+                if (muted) ...[
+                  const SizedBox(width: 4),
+                  IgnorePointer(
+                    child: Icon(Icons.mic_off_rounded,
+                        color: AppColors.white,
+                        size: compact ? 13 : 17,
+                        shadows: const [
+                          Shadow(color: Colors.black54, blurRadius: 4)
+                        ]),
+                  ),
+                ],
+              ],
             ),
+          ),
           // Rounded pink outline on the selected flower recipient.
           if (selected)
             IgnorePointer(
               child: Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.primaryPink, width: 3),
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(color: AppColors.primaryPink, width: 2.5),
                 ),
-              ),
-            ),
-          if (selected)
-            Positioned(
-              top: 56, // below the header row
-              left: 6,
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryPink,
-                  shape: BoxShape.circle,
-                ),
-                child:
-                    Image.asset('asset/flower.png', width: 16, height: 16),
               ),
             ),
         ],
+      );
+    });
+  }
+}
+
+// "Host" badge on the host's tile (like TikTok's golden label).
+class _HostBadge extends StatelessWidget {
+  final bool compact;
+  const _HostBadge({required this.compact});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE8A33D).withOpacity(0.92),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.person_rounded,
+              color: const Color(0xFF5B3A00), size: compact ? 10 : 12),
+          const SizedBox(width: 2),
+          Text(
+            'Host',
+            style: TextStyle(
+                color: const Color(0xFF5B3A00),
+                fontSize: compact ? 9 : 11,
+                fontWeight: FontWeight.w800),
+          ),
+        ],
       ),
     );
-    });
+  }
+}
+
+// Round blue diamond icon + the diamonds the guest received (1.2K style).
+class _DiamondChip extends StatelessWidget {
+  final int count;
+  final bool compact;
+  const _DiamondChip({required this.count, required this.compact});
+
+  @override
+  Widget build(BuildContext context) {
+    final size = compact ? 11.0 : 15.0;
+    return Container(
+      padding: EdgeInsets.fromLTRB(compact ? 3 : 4, 2, compact ? 6 : 8, 2),
+      decoration: BoxDecoration(
+        color: Colors.black.withOpacity(0.38),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: size,
+            height: size,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: [Color(0xFF7FD6FF), Color(0xFF2E8BFF)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: Icon(Icons.diamond_rounded,
+                color: Colors.white, size: size - 5),
+          ),
+          SizedBox(width: compact ? 3 : 4),
+          Text(
+            formatDiamondCount(count),
+            style: TextStyle(
+                color: AppColors.white,
+                fontSize: compact ? 10 : 12,
+                fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -998,12 +1190,16 @@ class LiveInputBar extends StatelessWidget {
   final TextEditingController controller;
   final VoidCallback onSend;
   final VoidCallback onFlower;
+  // Host only: shows an invite button beside the flower button. It opens the
+  // viewers list where each viewer can be invited to the stage.
+  final VoidCallback? onInvite;
 
   const LiveInputBar({
     super.key,
     required this.controller,
     required this.onSend,
     required this.onFlower,
+    this.onInvite,
   });
 
   @override
@@ -1038,6 +1234,23 @@ class LiveInputBar extends StatelessWidget {
             ),
           ),
         ),
+        if (onInvite != null) ...[
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: onInvite,
+            child: Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: AppColors.darkSurface,
+                shape: BoxShape.circle,
+                border: Border.all(color: AppColors.primaryPink, width: 1.5),
+              ),
+              child: const Icon(Icons.group_add_rounded,
+                  color: AppColors.primaryPink, size: 22),
+            ),
+          ),
+        ],
         const SizedBox(width: 8),
         GestureDetector(
           onTap: onFlower,

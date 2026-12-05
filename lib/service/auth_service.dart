@@ -88,6 +88,18 @@ class AuthService {
   }
 
   // There is no logout endpoint, so we only delete the stored tokens.
+  // Logged-in user changes the password. A wrong current password fails with
+  // an ApiException (errorCode "wrong_password").
+  static Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await ApiService.post('/auth/change-password', body: {
+      'current_password': currentPassword,
+      'new_password': newPassword,
+    });
+  }
+
   static Future<void> logout() async {
     await ApiService.clearTokens();
   }

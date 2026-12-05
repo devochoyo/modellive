@@ -6,6 +6,7 @@ class ParticipantModel {
   final String? avatarUrl;
   final String role; // "host" or "guest"
   final bool muted; // the host muted this person
+  final int diamonds; // diamonds this person earned during this live (shown on the tile)
 
   ParticipantModel({
     required this.id,
@@ -14,7 +15,20 @@ class ParticipantModel {
     this.avatarUrl,
     required this.role,
     this.muted = false,
+    this.diamonds = 0,
   });
+
+  ParticipantModel copyWith({bool? muted, int? diamonds}) {
+    return ParticipantModel(
+      id: id,
+      username: username,
+      fullName: fullName,
+      avatarUrl: avatarUrl,
+      role: role,
+      muted: muted ?? this.muted,
+      diamonds: diamonds ?? this.diamonds,
+    );
+  }
 
   factory ParticipantModel.fromJson(Map<String, dynamic> json) {
     return ParticipantModel(
@@ -24,6 +38,7 @@ class ParticipantModel {
       avatarUrl: json['avatar_url'],
       role: json['role'],
       muted: json['muted'] == true,
+      diamonds: (json['diamonds'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -35,6 +50,7 @@ class ParticipantModel {
       'avatar_url': avatarUrl,
       'role': role,
       'muted': muted,
+      'diamonds': diamonds,
     };
   }
 }

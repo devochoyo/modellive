@@ -97,6 +97,14 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
     }
   }
 
+  // Edit Profile returns true when something was saved: reload the profile.
+  Future<void> _openEditProfile() async {
+    final profile = _profile;
+    final saved = await Navigator.pushNamed(context, '/edit-profile',
+        arguments: profile);
+    if (saved == true && mounted) _loadProfile();
+  }
+
   void _snack(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -220,6 +228,13 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
         children: [
           _buildHeader(profile, followers),
           const SizedBox(height: 24),
+          _buildOptionRow(
+            icon: Icons.edit_rounded,
+            title: 'Edit Profile',
+            subtitle: 'Change your name, username, email and password.',
+            onTap: _openEditProfile,
+          ),
+          const SizedBox(height: 12),
           _buildOptionRow(
             icon: Icons.account_balance_wallet_rounded,
             title: 'Balance',
