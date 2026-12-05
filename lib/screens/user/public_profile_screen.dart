@@ -7,6 +7,7 @@ import '../../service/api_service.dart';
 import '../../service/follow_service.dart';
 import '../../service/profile_service.dart';
 import '../../widget/common_widgets.dart';
+import '../../widget/profile_header_widgets.dart';
 import '../colors.dart';
 
 // Another user's public profile.
@@ -71,6 +72,17 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
       _isLoading = false;
       _isRetrying = false;
     });
+  }
+
+  void _openFollowList(ProfileModel profile, int tab) {
+    openFollowList(
+      context,
+      userId: profile.id,
+      name: _nameOf(profile),
+      tab: tab,
+      followersCount: _followersOverride ?? profile.followersCount,
+      followingCount: profile.followingCount,
+    );
   }
 
   bool _isFollowing() => _followingOverride ?? _profile?.isFollowing ?? false;
@@ -283,30 +295,19 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppColors.softPink,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.people_alt_rounded,
-                    color: AppColors.primaryPink, size: 18),
-                const SizedBox(width: 6),
-                Text(
-                  '${_followersText()} Followers',
-                  style: const TextStyle(
-                    color: AppColors.deepPink,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
+          const SizedBox(height: 14),
+          // Followers and Following, each opens its list.
+          ProfileStatsRow(
+            followers: _followersText(),
+            following: profileCount(profile.followingCount),
+            onFollowers: () => _openFollowList(profile, 0),
+            onFollowing: () => _openFollowList(profile, 1),
           ),
+          // Only shown when the person wrote a bio.
+          if (profile.bio != null && profile.bio!.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ProfileBio(bio: profile.bio),
+          ],
           // Your own profile has no Follow / Message buttons.
           if (!isSelf) ...[
             const SizedBox(height: 22),

@@ -32,6 +32,9 @@ flutter:
   uses-material-design: true
   assets:
     - asset/flower.png
+    - asset/gifts/golden_crown.png
+    - asset/gifts/love_rocket.png
+    - asset/gifts/diamond_ring.png
     - asset/logo.png
     - asset/onboarding_1.png
     - asset/onboarding_2.png

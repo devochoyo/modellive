@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'screens/auth/forgot_password_screen.dart';
@@ -11,6 +12,7 @@ import 'screens/user/buy_coins_screen.dart';
 import 'screens/user/buy_flowers_screen.dart';
 import 'screens/user/create_post_screen.dart';
 import 'screens/user/edit_profile_screen.dart';
+import 'screens/user/follow_list_screen.dart';
 import 'model/profile_model.dart';
 import 'screens/user/add_payment_method_screen.dart';
 import 'screens/user/host_live_screen.dart';
@@ -35,6 +37,9 @@ import 'service/diagnostics_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // The whole app stays in portrait. This keeps the camera picture of a live
+  // upright and steady even when the phone is tilted or turned sideways.
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   Diagnostics.installErrorHooks();
   final startRoute = await _chooseStartRoute();
   runApp(ModelLiveApp(startRoute: startRoute));
@@ -153,6 +158,12 @@ class ModelLiveApp extends StatelessWidget {
         break;
       case '/personal-profile':
         page = const MainScreen(initialIndex: 3);
+        break;
+      case '/follow-list':
+        final listArg = settings.arguments;
+        page = listArg is FollowListArgs
+            ? FollowListScreen(args: listArg)
+            : const Scaffold(body: Center(child: Text('Nothing to show.')));
         break;
       case '/edit-profile':
         final profileArg = settings.arguments;

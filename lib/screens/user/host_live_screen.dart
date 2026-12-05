@@ -660,7 +660,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     if (recipient == null) {
       _snack(_guests.isEmpty
           ? 'Flowers can be sent to guests on your stage.'
-          : 'Tap a guest\'s video to choose who receives your flowers.');
+          : 'Tap a guest\'s video to choose who receives your gift.');
       return;
     }
     await showFlowerGiftSheet(context, streamId: id, recipient: recipient);
