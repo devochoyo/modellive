@@ -31,14 +31,25 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Verify signing files
+      - name: Restore signing config from GitHub secrets
         shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "Checking signing configuration..."
-          test -f android/key.properties || exit 1
-          test -f android/app/modellive.jks || exit 1
-          echo "[OK] android/key.properties found"
-          echo "[OK] android/app/modellive.jks found"
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::Missing GitHub secret $v"; exit 1; fi
+          done
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/modellive.jks
+          {
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "storeFile=modellive.jks"
+          } > android/key.properties
+          echo "[OK] signing files created from secrets"
 
       - name: Install dependencies
         run: flutter pub get
