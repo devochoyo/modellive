@@ -310,7 +310,7 @@ class _FollowTabState extends State<_FollowTab>
   }
 
   Widget _buildRow(UserModel user) {
-    final name = user.fullName ?? user.username;
+    final name = user.username;
     final following = _isFollowing(user);
     final busy = _busyIds.contains(user.id);
     final isMe = user.id == widget.myId;
@@ -352,14 +352,6 @@ class _FollowTabState extends State<_FollowTab>
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '@${user.username}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: AppColors.softGrey, fontSize: 13),
-                        ),
                       ],
                     ),
                   ),
@@ -395,6 +387,8 @@ class _FollowTabState extends State<_FollowTab>
                       )
                     : Text(
                         following ? 'Following' : 'Follow',
+                      maxLines: 1,
+                      softWrap: false,
                         style: const TextStyle(
                             fontSize: 14, fontWeight: FontWeight.bold),
                       ),

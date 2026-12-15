@@ -7,6 +7,7 @@ import '../../model/live_invite_model.dart';
 import '../../model/live_stream_model.dart';
 import '../../model/participant_model.dart';
 import '../../model/user_model.dart';
+import '../../service/sound_service.dart';
 import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/follow_service.dart';
@@ -75,6 +76,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
 
   // State of the current stream.
   List<ParticipantModel> _stage = [];
+  LiveOverlay _overlay = const LiveOverlay(); // the host's text box
   final List<CommentModel> _comments = [];
   final List<FlowerEvent> _flowers = [];
   int _flowerCounter = 0;
@@ -324,9 +326,6 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
 
   LiveStreamModel get _stream => _streams[_index];
 
-  String _nameOf(String? fullName, String username) =>
-      (fullName != null && fullName.isNotEmpty) ? fullName : username;
-
   // ---------- Entering and leaving streams ----------
 
   Future<void> _firstEnter() async {
@@ -368,6 +367,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       _retrying = false;
       _error = null;
       _stage = [];
+      _overlay = const LiveOverlay();
       _comments.clear();
       _flowers.clear();
       _viewerCount = stream.viewerCount;
@@ -433,6 +433,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       setState(() {
         _role = role;
         _mutedByHost = muted;
+        _overlay = details.overlay;
         _stage = details.participants.isNotEmpty
             ? details.participants
             : _hostOnlyStage(stream);
@@ -470,7 +471,6 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       ParticipantModel(
         id: host.id,
         username: host.username,
-        fullName: host.fullName,
         avatarUrl: host.avatarUrl,
         role: 'host',
       ),
@@ -564,6 +564,8 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
         _flowers.add(FlowerEvent.fromSocket(data, _flowerCounter));
         _stage = applyFlowerDiamonds(_stage, data);
       });
+      SoundService.giftReceived(); // chime, then coins counting
+
     });
 
     LiveStreamService.onViewerCount((count, display) {
@@ -584,6 +586,11 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
           _selectedId = null;
         }
       });
+    });
+
+    LiveStreamService.onOverlay((overlay) {
+      if (!_isCurrent(generation)) return;
+      setState(() => _overlay = overlay);
     });
 
     LiveStreamService.onStreamEnded(() {
@@ -671,6 +678,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
         }
         setState(() {
           if (details.participants.isNotEmpty) _stage = details.participants;
+          _overlay = details.overlay;
           _viewerCount = details.viewerCount;
         });
         final pending = info['pending_invite'];
@@ -778,7 +786,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   Widget _buildInviteCard() {
     final invite = _invite!;
     final host = invite.host ?? _stream.host;
-    final name = host == null ? 'The host' : _nameOf(host.fullName, host.username);
+    final name = host == null ? 'The host' : host.username;
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: BoxDecoration(
@@ -944,7 +952,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   Future<void> _blockHost() async {
     final host = _stream.host;
     if (host == null || _blocking) return;
-    final name = _nameOf(host.fullName, host.username);
+    final name = host.username;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1044,11 +1052,22 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // so one tap is enough to send flowers to that guest (or the host).
   void _selectRecipient(ParticipantModel person) {
     if (person.id == _myId) {
-      _snack('You cannot send a gift to yourself.');
+      _explainSelfGift();
       return;
     }
     setState(() => _selectedId = person.id);
     _openFlowerSheet();
+  }
+
+  void _explainSelfGift() {
+    showGiftBlockedDialog(
+      context,
+      const GiftBlock(
+        title: "You can't gift yourself",
+        message: "Tap someone else's video to send them a gift.",
+        actionLabel: 'Got it',
+      ),
+    );
   }
 
   // The small "+" on a guest's tile.
@@ -1073,7 +1092,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       return;
     }
     if (recipient.id == _myId) {
-      _snack('You cannot send a gift to yourself.');
+      _explainSelfGift();
       return;
     }
     await showFlowerGiftSheet(context,
@@ -1180,7 +1199,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // A calm page shown while swiping to another stream.
   Widget _buildPreviewPage(LiveStreamModel stream) {
     final host = stream.host;
-    final name = host == null ? 'Live' : _nameOf(host.fullName, host.username);
+    final name = host == null ? 'Live' : host.username;
     return Container(
       color: AppColors.darkBackground,
       child: Center(
@@ -1249,7 +1268,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
               child: LiveInputBar(
                 controller: _commentController,
                 onSend: _sendComment,
@@ -1297,6 +1316,8 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
               ),
             ),
           ),
+          // The host's text box: above the videos, below the header and comments.
+          Positioned.fill(child: LiveTextBox(overlay: _overlay)),
           Positioned(top: 10, left: 10, right: 10, child: _buildHeader()),
           // Comments: bottom-left, leaving room for the action buttons.
           Positioned(
@@ -1338,7 +1359,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
 
   Widget _buildHeader() {
     final host = _stream.host;
-    final name = host == null ? 'Live' : _nameOf(host.fullName, host.username);
+    final name = host == null ? 'Live' : host.username;
 
     return Row(
       children: [
@@ -1450,6 +1471,13 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        LiveActionButton(
+          icon: const Icon(Icons.flag_outlined,
+              color: AppColors.gold, size: 24),
+          label: 'Report',
+          onTap: () => showReportLiveDialog(context, streamId: _stream.id),
+        ),
+        const SizedBox(height: 14),
         LiveActionButton(
           icon: const Icon(Icons.favorite_rounded,
               color: AppColors.primaryPink, size: 26),

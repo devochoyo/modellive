@@ -4,6 +4,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import 'account_gate.dart';
+
 // The error thrown when a request fails. Show [message] to the user.
 class ApiException implements Exception {
   final String message;
@@ -38,6 +40,9 @@ class ApiService {
   // Clears the tokens and opens the login page. No error is shown.
   static Future<void> forceLogout() async {
     if (_isLoggingOut) return;
+    // A suspended account already got its own page; keep the tokens so the
+    // page can notice when an admin restores the account.
+    if (AccountGate.suspendedPageOpen) return;
     _isLoggingOut = true;
     try {
       await clearTokens();
@@ -72,6 +77,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 30));
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        _checkSuspended(response.body);
         return false;
       }
       final json = jsonDecode(response.body) as Map<String, dynamic>;
@@ -82,6 +88,22 @@ class ApiService {
     } catch (_) {
       return false;
     }
+  }
+
+  // A suspended account gets 403 "account_suspended" from every request.
+  // The phone remembers it and opens the suspension page.
+  static void _checkSuspended(String body) {
+    try {
+      final json = jsonDecode(body);
+      if (json is! Map || json['error_code'] != 'account_suspended') return;
+      final reason = json['reason'];
+      AccountGate.markSuspended(reason is String ? reason : null);
+      final nav = navigatorKey.currentState;
+      if (nav != null && !AccountGate.suspendedPageOpen) {
+        AccountGate.suspendedPageOpen = true;
+        nav.pushNamedAndRemoveUntil('/suspended', (route) => false);
+      }
+    } catch (_) {}
   }
 
   static ApiException _sessionEnded() {
@@ -225,6 +247,7 @@ class ApiService {
       throw _sessionEnded();
     }
 
+    if (response.statusCode == 403) _checkSuspended(response.body);
     Map<String, dynamic> json;
     try {
       json = jsonDecode(response.body) as Map<String, dynamic>;
@@ -305,6 +328,7 @@ class ApiService {
     }
 
     // 5. Decode the JSON answer.
+    if (response.statusCode == 403) _checkSuspended(response.body);
     Map<String, dynamic> json;
     try {
       json = jsonDecode(response.body) as Map<String, dynamic>;

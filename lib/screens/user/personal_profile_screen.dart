@@ -102,7 +102,7 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
     openFollowList(
       context,
       userId: profile.id,
-      name: profile.fullName ?? profile.username,
+      name: profile.username,
       tab: tab,
       followersCount: profile.followersCount,
       followingCount: profile.followingCount,
@@ -381,7 +381,7 @@ class _PersonalProfileScreenState extends State<PersonalProfileScreen> {
   }
 
   Widget _buildHeader(ProfileModel profile, String followers) {
-    final name = profile.fullName ?? profile.username;
+    final name = profile.username;
 
     return Container(
       width: double.infinity,

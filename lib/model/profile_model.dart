@@ -4,7 +4,6 @@ import 'live_stream_model.dart';
 class ProfileModel {
   final int id;
   final String username;
-  final String? fullName;
   final String? avatarUrl;
   final String? email; // only on your own profile
   final String? bio;
@@ -23,7 +22,6 @@ class ProfileModel {
   ProfileModel({
     required this.id,
     required this.username,
-    this.fullName,
     this.avatarUrl,
     this.email,
     this.bio,
@@ -42,7 +40,6 @@ class ProfileModel {
     return ProfileModel(
       id: json['id'],
       username: json['username'],
-      fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       email: json['email'],
       bio: json['bio'],
@@ -65,7 +62,6 @@ class ProfileModel {
     return {
       'id': id,
       'username': username,
-      'full_name': fullName,
       'avatar_url': avatarUrl,
       'email': email,
       'bio': bio,

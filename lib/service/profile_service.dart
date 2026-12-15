@@ -12,7 +12,6 @@ class ProfileService {
   // Only the fields you pass are sent. Returns the updated profile.
   // Changing the email also needs [currentPassword].
   static Future<ProfileModel> updateMyProfile({
-    String? fullName,
     String? bio,
     String? avatarUrl,
     String? country,
@@ -24,7 +23,6 @@ class ProfileService {
     if (username != null) body['username'] = username;
     if (email != null) body['email'] = email;
     if (currentPassword != null) body['current_password'] = currentPassword;
-    if (fullName != null) body['full_name'] = fullName;
     if (bio != null) body['bio'] = bio;
     if (avatarUrl != null) body['avatar_url'] = avatarUrl;
     if (country != null) body['country'] = country;

@@ -338,7 +338,7 @@ class _IndividualChatScreenState extends State<IndividualChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final name = widget.user.fullName ?? widget.user.username;
+    final name = widget.user.username;
 
     return Scaffold(
       backgroundColor: AppColors.blushBackground,

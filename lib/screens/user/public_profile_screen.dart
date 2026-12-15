@@ -98,7 +98,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
     return n.toString();
   }
 
-  String _nameOf(ProfileModel profile) => profile.fullName ?? profile.username;
+  String _nameOf(ProfileModel profile) => profile.username;
 
   // The screen changes only after the backend answered successfully.
   Future<void> _toggleFollow() async {
@@ -131,7 +131,6 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
     final user = UserModel(
       id: profile.id,
       username: profile.username,
-      fullName: profile.fullName,
       avatarUrl: profile.avatarUrl,
     );
     Navigator.pushNamed(context, '/individual-chat', arguments: user);
@@ -146,7 +145,6 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
         UserModel(
           id: profile.id,
           username: profile.username,
-          fullName: profile.fullName,
           avatarUrl: profile.avatarUrl,
         );
     final streamWithHost = LiveStreamModel(
@@ -358,22 +356,47 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
           disabledBackgroundColor:
               following ? AppColors.softPink : AppColors.primaryPink,
           foregroundColor: following ? AppColors.primaryPink : AppColors.white,
+          // A clear outline once followed, so the button never looks washed out.
+          side: following
+              ? const BorderSide(color: AppColors.primaryPink, width: 1.5)
+              : BorderSide.none,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
           ),
         ),
-        child: _isFollowBusy
-            ? TypingDots(
-                color: following ? AppColors.primaryPink : AppColors.white,
-                dotSize: 7,
-              )
-            : Text(
-                following ? 'Following' : 'Follow',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
+        // One line that shrinks to fit, so "Following" can never wrap or break.
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 200),
+          child: _isFollowBusy
+              ? TypingDots(
+                  key: const ValueKey('busy'),
+                  color: following ? AppColors.primaryPink : AppColors.white,
+                  dotSize: 7,
+                )
+              : FittedBox(
+                  key: ValueKey(following),
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (following) ...[
+                        const Icon(Icons.check_rounded, size: 18),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        following ? 'Following' : 'Follow',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+        ),
       ),
     );
   }
@@ -451,7 +474,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
 
   Widget _buildLiveCard(ProfileModel profile) {
     final stream = profile.liveStream!;
-    final hostName = stream.host?.fullName ?? _nameOf(profile);
+    final hostName = stream.host?.username ?? _nameOf(profile);
     final viewers =
         stream.viewerCountDisplay ?? stream.viewerCount.toString();
     final isLive = stream.status == null || stream.status == 'live';

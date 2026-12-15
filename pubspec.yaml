@@ -19,6 +19,7 @@ dependencies:
   image_picker: ^1.1.2
   permission_handler: 13.0.2
   wakelock_plus: ^1.2.8
+  shared_preferences: ^2.5.3
 
 dependency_overrides:
   permission_handler_android: 13.0.1
@@ -36,6 +37,8 @@ flutter:
     - asset/gifts/love_rocket.png
     - asset/gifts/diamond_ring.png
     - asset/logo.png
+    - asset/gift_chime.wav
+    - asset/coin_count.wav
     - asset/onboarding_1.png
     - asset/onboarding_2.png
     - asset/onboarding_3.png

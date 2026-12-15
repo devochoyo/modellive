@@ -158,7 +158,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _me = UserModel(
           id: p.id,
           username: p.username,
-          fullName: p.fullName,
           avatarUrl: p.avatarUrl);
       for (final c in _controllers.values) {
         c.me = _me!;

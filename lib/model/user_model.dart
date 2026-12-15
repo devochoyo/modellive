@@ -3,7 +3,6 @@
 class UserModel {
   final int id;
   final String username;
-  final String? fullName;
   final String? avatarUrl;
   final String? email; // only returned for the logged-in user
   final int? followersCount; // only in user lists
@@ -13,7 +12,6 @@ class UserModel {
   UserModel({
     required this.id,
     required this.username,
-    this.fullName,
     this.avatarUrl,
     this.email,
     this.followersCount,
@@ -25,7 +23,6 @@ class UserModel {
     return UserModel(
       id: json['id'],
       username: json['username'],
-      fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       email: json['email'],
       followersCount: json['followers_count'],
@@ -38,7 +35,6 @@ class UserModel {
     return {
       'id': id,
       'username': username,
-      'full_name': fullName,
       'avatar_url': avatarUrl,
       'email': email,
       'followers_count': followersCount,

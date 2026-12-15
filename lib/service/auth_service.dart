@@ -7,7 +7,7 @@ class AuthService {
   static Future<UserModel> register({
     required String email,
     required String username,
-    required String fullName,
+    required int age,
     required String password,
     required String country,
     String? referralCode,
@@ -18,7 +18,7 @@ class AuthService {
       body: {
         'email': email,
         'username': username,
-        'full_name': fullName,
+        'age': age,
         'password': password,
         'country': country,
         if (referralCode != null && referralCode.isNotEmpty)

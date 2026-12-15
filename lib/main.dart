@@ -5,8 +5,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'screens/auth/forgot_password_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/auth/onboarding_screen.dart';
+import 'screens/auth/not_eligible_screen.dart';
 import 'screens/auth/register_screen.dart';
 import 'screens/auth/reset_password_screen.dart';
+import 'screens/auth/suspended_screen.dart';
 import 'screens/user/balance_screen.dart';
 import 'screens/user/buy_coins_screen.dart';
 import 'screens/user/buy_flowers_screen.dart';
@@ -32,6 +34,7 @@ import 'model/conversation_model.dart';
 import 'model/live_stream_model.dart';
 import 'model/post_model.dart';
 import 'model/user_model.dart';
+import 'service/account_gate.dart';
 import 'service/api_service.dart';
 import 'service/diagnostics_service.dart';
 
@@ -47,10 +50,13 @@ void main() async {
   Diagnostics.checkPreviousRun();
 }
 
+// Under 18 -> "not eligible" page. Suspended -> suspension page.
 // New user -> onboarding. Seen onboarding -> login.
 // Already logged in (a token is stored) -> home.
 Future<String> _chooseStartRoute() async {
   try {
+    if (await AccountGate.isUnderageBlocked()) return '/not-eligible';
+    if (await AccountGate.isSuspended()) return '/suspended';
     final seen = await const FlutterSecureStorage()
         .read(key: OnboardingScreen.doneKey);
     if (seen != 'true') return '/onboarding';
@@ -93,6 +99,12 @@ class ModelLiveApp extends StatelessWidget {
         break;
       case '/login':
         page = const LoginScreen();
+        break;
+      case '/not-eligible':
+        page = const NotEligibleScreen();
+        break;
+      case '/suspended':
+        page = const SuspendedScreen();
         break;
       case '/register':
         page = const RegisterScreen();

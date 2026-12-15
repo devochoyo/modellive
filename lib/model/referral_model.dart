@@ -2,7 +2,6 @@
 class ReferralModel {
   final int id;
   final String username;
-  final String? fullName;
   final String? avatarUrl;
   final DateTime? joinedAt;
   final int coinsEarned; // 0 until they make their first purchase
@@ -11,7 +10,6 @@ class ReferralModel {
   ReferralModel({
     required this.id,
     required this.username,
-    this.fullName,
     this.avatarUrl,
     this.joinedAt,
     required this.coinsEarned,
@@ -22,7 +20,6 @@ class ReferralModel {
     return ReferralModel(
       id: json['id'],
       username: json['username'],
-      fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       joinedAt:
           json['joined_at'] == null ? null : DateTime.parse(json['joined_at']),
@@ -35,7 +32,6 @@ class ReferralModel {
     return {
       'id': id,
       'username': username,
-      'full_name': fullName,
       'avatar_url': avatarUrl,
       'joined_at': joinedAt?.toUtc().toIso8601String(),
       'coins_earned': coinsEarned,

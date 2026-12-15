@@ -2,7 +2,6 @@
 class ParticipantModel {
   final int id;
   final String username;
-  final String? fullName;
   final String? avatarUrl;
   final String role; // "host" or "guest"
   final bool muted; // the host muted this person
@@ -11,7 +10,6 @@ class ParticipantModel {
   ParticipantModel({
     required this.id,
     required this.username,
-    this.fullName,
     this.avatarUrl,
     required this.role,
     this.muted = false,
@@ -22,7 +20,6 @@ class ParticipantModel {
     return ParticipantModel(
       id: id,
       username: username,
-      fullName: fullName,
       avatarUrl: avatarUrl,
       role: role,
       muted: muted ?? this.muted,
@@ -34,7 +31,6 @@ class ParticipantModel {
     return ParticipantModel(
       id: json['id'],
       username: json['username'],
-      fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       role: json['role'],
       muted: json['muted'] == true,
@@ -46,7 +42,6 @@ class ParticipantModel {
     return {
       'id': id,
       'username': username,
-      'full_name': fullName,
       'avatar_url': avatarUrl,
       'role': role,
       'muted': muted,

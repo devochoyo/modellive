@@ -347,9 +347,7 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
   }
 
   Widget _buildPersonCard(ReferralModel person) {
-    final name = (person.fullName != null && person.fullName!.isNotEmpty)
-        ? person.fullName!
-        : person.username;
+    final name = person.username;
 
     return GestureDetector(
       onTap: () =>
@@ -375,16 +373,16 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    person.joinedAt == null
-                        ? '@${person.username}'
-                        : '@${person.username} · Joined ${_formatDate(person.joinedAt!)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: AppColors.softGrey, fontSize: 13),
-                  ),
+                  if (person.joinedAt != null) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      'Joined ${_formatDate(person.joinedAt!)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: AppColors.softGrey, fontSize: 13),
+                    ),
+                  ],
                 ],
               ),
             ),

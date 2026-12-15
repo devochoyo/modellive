@@ -277,16 +277,14 @@ class _PostCardState extends State<PostCard> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _post.user.fullName?.isNotEmpty == true
-                                  ? _post.user.fullName!
-                                  : _post.user.username,
+                              _post.user.username,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 15),
                             ),
                             Text(
-                              '@${_post.user.username} · ${timeAgo(_post.createdAt)}',
+                              timeAgo(_post.createdAt),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

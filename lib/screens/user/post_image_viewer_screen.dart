@@ -175,9 +175,7 @@ class _PostImageViewerScreenState extends State<PostImageViewerScreen> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
-                                    _post.user.fullName?.isNotEmpty == true
-                                        ? _post.user.fullName!
-                                        : _post.user.username,
+                                    _post.user.username,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(

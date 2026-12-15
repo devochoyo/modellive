@@ -4,9 +4,13 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
+import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -32,6 +36,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val TAG = "ModelLive"
         const val CHANNEL = "com.modellive.app/diagnostics"
+        // Screen-on flag and the short gift sounds (see lib/service/sound_service.dart).
+        const val DEVICE_CHANNEL = "com.modellive.app/device"
         private const val MAX_STEP_FILE_BYTES = 200_000L
         private var handlerInstalled = false
         private val lock = Any()
@@ -97,6 +103,42 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Keeps the screen on while a live is open (also set from Dart through WakelockPlus).
+    private var keepScreenOn = false
+    private var soundPool: SoundPool? = null
+    private val soundIds = HashMap<String, Int>()
+    private val soundReady = HashSet<Int>()
+
+    private fun applyKeepScreenOn() {
+        if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    // The sounds are played here (not by a Flutter audio plugin) with SoundPool.
+    // It does not ask for audio focus, so the live call's audio is not interrupted.
+    private fun loadSounds() {
+        if (soundPool != null) return
+        val pool = SoundPool.Builder()
+            .setMaxStreams(4)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .build()
+        pool.setOnLoadCompleteListener { _, id, status -> if (status == 0) soundReady.add(id) }
+        val loader = FlutterInjector.instance().flutterLoader()
+        for ((name, asset) in mapOf("chime" to "asset/gift_chime.wav", "coins" to "asset/coin_count.wav")) {
+            try {
+                assets.openFd(loader.getLookupKeyForAsset(asset)).use { soundIds[name] = pool.load(it, 1) }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Could not load sound $asset: $t")
+            }
+        }
+        soundPool = pool
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashHandler(applicationContext)
         appendStep(applicationContext, "[${now()}] [NATIVE] Activity onCreate")
@@ -110,6 +152,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyKeepScreenOn() // Android can drop the flag while the app was in the background
         appendStep(applicationContext, "[${now()}] [NATIVE] Activity onResume")
     }
 
@@ -124,6 +167,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        soundPool?.release()
+        soundPool = null
         appendStep(
             applicationContext,
             "[${now()}] [NATIVE] Activity onDestroy (isFinishing=$isFinishing)"
@@ -146,6 +191,31 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val ctx = applicationContext
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "keepScreenOn" -> {
+                            keepScreenOn = call.arguments == true
+                            applyKeepScreenOn()
+                            result.success(null)
+                        }
+                        "playSound" -> {
+                            loadSounds()
+                            val id = soundIds[call.arguments as? String ?: ""]
+                            if (id != null && soundReady.contains(id)) {
+                                soundPool?.play(id, 1f, 1f, 1, 0, 1f)
+                            }
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (t: Throwable) {
+                    result.error("DEVICE", t.toString(), null)
+                }
+            }
+        loadSounds()
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->

@@ -302,7 +302,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Widget _buildUserRow(UserModel user) {
-    final name = user.fullName ?? user.username;
+    final name = user.username;
     final following = _isFollowing(user);
     final busy = _busyIds.contains(user.id);
 
@@ -385,6 +385,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     )
                   : Text(
                       following ? 'Following' : 'Follow',
+                      maxLines: 1,
+                      softWrap: false,
                       style: const TextStyle(
                           fontSize: 14, fontWeight: FontWeight.bold),
                     ),

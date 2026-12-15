@@ -223,7 +223,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
   Widget _buildRow(ConversationModel conversation) {
     final user = conversation.user;
-    final name = user.fullName ?? user.username;
+    final name = user.username;
     final last = conversation.lastMessage;
     final time = conversation.lastMessageAt ?? last?.createdAt;
     final hasUnread = conversation.unreadCount > 0;

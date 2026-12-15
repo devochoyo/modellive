@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../model/live_stream_model.dart';
 import '../model/live_viewer_model.dart';
 import '../model/participant_model.dart';
 import '../model/user_model.dart';
@@ -7,11 +9,12 @@ import '../screens/colors.dart';
 import '../service/api_service.dart';
 import '../service/follow_service.dart';
 import '../service/live_stream_service.dart';
+import '../service/phone_filter.dart';
 import '../service/profile_service.dart';
 import 'common_widgets.dart';
 
 String _displayName(UserModel u) =>
-    (u.fullName != null && u.fullName!.isNotEmpty) ? u.fullName! : u.username;
+    u.username;
 
 // Small card opened when someone taps a commenter (or a person in the viewer
 // list): follow / unfollow, send a message, or open the full profile.
@@ -177,9 +180,6 @@ class _LiveUserSheetState extends State<_LiveUserSheet> {
                     color: AppColors.white,
                     fontSize: 18,
                     fontWeight: FontWeight.bold)),
-            Text('@${widget.user.username}',
-                style:
-                    const TextStyle(color: AppColors.softGrey, fontSize: 13)),
             if (_followers != null) ...[
               const SizedBox(height: 4),
               Text('${formatCompactCount(_followers!)} followers',
@@ -491,8 +491,6 @@ class _ViewersSheetState extends State<_ViewersSheet> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                   color: AppColors.white, fontWeight: FontWeight.w600)),
-          subtitle: Text('@${user.username}',
-              style: const TextStyle(color: AppColors.softGrey, fontSize: 12)),
           onTap: () => showLiveUserSheet(context,
               user: user, myId: widget.myId, inviteStreamId: widget.streamId),
         );
@@ -512,9 +510,7 @@ Future<void> showGuestActionsSheet(
   required VoidCallback onRemove,
   required VoidCallback onViewProfile,
 }) {
-  final name = (guest.fullName != null && guest.fullName!.isNotEmpty)
-      ? guest.fullName!
-      : guest.username;
+  final name = guest.username;
   Widget action(
       {required IconData icon,
       required String label,
@@ -562,9 +558,6 @@ Future<void> showGuestActionsSheet(
                     color: AppColors.white,
                     fontSize: 17,
                     fontWeight: FontWeight.bold)),
-            Text('@${guest.username}',
-                style:
-                    const TextStyle(color: AppColors.softGrey, fontSize: 12)),
             const SizedBox(height: 6),
             action(
                 icon: Icons.local_florist_rounded,
@@ -691,6 +684,523 @@ class RejoinLiveCard extends StatelessWidget {
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Report a live to the admin
+// ---------------------------------------------------------------------------
+
+// A pop-up with a reason, a description and "Submit report". After sending it
+// turns into a green check with "Report sent" and closes by itself.
+Future<void> showReportLiveDialog(BuildContext context,
+    {required int streamId}) {
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close',
+    barrierColor: Colors.black54,
+    transitionDuration: const Duration(milliseconds: 300),
+    pageBuilder: (_, __, ___) => _ReportLiveDialog(streamId: streamId),
+    transitionBuilder: (_, animation, __, child) {
+      final curved =
+          CurvedAnimation(parent: animation, curve: Curves.easeOutBack);
+      return FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+            scale: Tween<double>(begin: 0.88, end: 1).animate(curved),
+            child: child),
+      );
+    },
+  );
+}
+
+class _ReportLiveDialog extends StatefulWidget {
+  final int streamId;
+  const _ReportLiveDialog({required this.streamId});
+
+  @override
+  State<_ReportLiveDialog> createState() => _ReportLiveDialogState();
+}
+
+class _ReportLiveDialogState extends State<_ReportLiveDialog>
+    with SingleTickerProviderStateMixin {
+  static const List<List<String>> _reasons = [
+    ['nudity', 'Nudity'],
+    ['harassment', 'Harassment'],
+    ['scam', 'Scam'],
+    ['violence', 'Violence'],
+    ['underage', 'Underage'],
+    ['other', 'Other'],
+  ];
+
+  final _details = TextEditingController();
+  late final AnimationController _check = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 900));
+  String _reason = 'nudity';
+  bool _sending = false;
+  bool _sent = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _details.dispose();
+    _check.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_sending) return;
+    final text = _details.text.trim();
+    if (text.isEmpty) {
+      setState(() => _error = 'Please tell us what happened.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      await LiveStreamService.reportLiveStream(
+          streamId: widget.streamId, reason: _reason, details: text);
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _sent = true;
+      });
+      _check.forward();
+      await Future<void>.delayed(const Duration(milliseconds: 2400));
+      if (mounted) Navigator.of(context).maybePop();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = 'Could not send your report. Please try again.';
+      });
+    }
+  }
+
+  Widget _chip(List<String> reason) {
+    final selected = _reason == reason[0];
+    return GestureDetector(
+      onTap: () => setState(() => _reason = reason[0]),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? AppColors.primaryPink.withOpacity(0.18)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: selected
+                ? AppColors.primaryPink
+                : AppColors.softGrey.withOpacity(0.35),
+          ),
+        ),
+        child: Text(reason[1],
+            style: TextStyle(
+                color: selected ? AppColors.white : AppColors.softGrey,
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
+      ),
+    );
+  }
+
+  Widget _form() {
+    return Column(
+      key: const ValueKey('form'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: const [
+            Icon(Icons.flag_outlined, color: AppColors.gold, size: 24),
+            SizedBox(width: 10),
+            Text('Report this live',
+                style: TextStyle(
+                    color: AppColors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text('Only the admin sees your report.',
+            style: TextStyle(color: AppColors.softGrey, fontSize: 14)),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [for (final r in _reasons) _chip(r)],
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _details,
+          maxLines: 4,
+          maxLength: 500,
+          style: const TextStyle(color: AppColors.white, fontSize: 15),
+          onChanged: (_) {
+            if (_error != null) setState(() => _error = null);
+          },
+          decoration: InputDecoration(
+            hintText: 'Tell us what happened...',
+            hintStyle: const TextStyle(color: AppColors.softGrey),
+            counterStyle:
+                const TextStyle(color: AppColors.softGrey, fontSize: 11),
+            filled: true,
+            fillColor: AppColors.darkBackground,
+            contentPadding: const EdgeInsets.all(14),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide:
+                  BorderSide(color: AppColors.softGrey.withOpacity(0.25)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide:
+                  BorderSide(color: AppColors.softGrey.withOpacity(0.25)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: const BorderSide(color: AppColors.primaryPink),
+            ),
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 4),
+          Text(_error!,
+              style: TextStyle(color: Colors.red.shade300, fontSize: 13)),
+        ],
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          height: 50,
+          child: ElevatedButton(
+            onPressed: _sending ? null : _submit,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primaryPink,
+              disabledBackgroundColor: AppColors.primaryPink,
+              foregroundColor: AppColors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(25)),
+            ),
+            child: _sending
+                ? const TypingDots(color: AppColors.white)
+                : const Text('Submit report',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          ),
+        ),
+        Center(
+          child: TextButton(
+            onPressed: _sending ? null : () => Navigator.of(context).pop(),
+            child: const Text('Cancel',
+                style: TextStyle(color: AppColors.softGrey, fontSize: 15)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _done() {
+    final pop = CurvedAnimation(parent: _check, curve: Curves.elasticOut);
+    return Padding(
+      key: const ValueKey('done'),
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ScaleTransition(
+            scale: pop,
+            child: Container(
+              width: 112,
+              height: 112,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: const Color(0xFF22C55E).withOpacity(0.16),
+              ),
+              child: Center(
+                child: Container(
+                  width: 78,
+                  height: 78,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFF22C55E),
+                  ),
+                  child: const Icon(Icons.check_rounded,
+                      color: Colors.white, size: 48),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text('Report sent',
+              style: TextStyle(
+                  color: AppColors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+            'Thank you. The admin has been notified and will review it.',
+            textAlign: TextAlign.center,
+            style:
+                TextStyle(color: AppColors.softGrey, fontSize: 15, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Material(
+        color: Colors.transparent,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.only(
+              bottom: MediaQuery.of(context).viewInsets.bottom),
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 22),
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 10),
+            constraints: const BoxConstraints(maxWidth: 400),
+            decoration: BoxDecoration(
+              color: AppColors.darkSurface,
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(
+                  color: AppColors.primaryPink.withOpacity(0.35)),
+            ),
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeOut,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: _sent ? _done() : _form(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The host writes the text shown on the live video
+// ---------------------------------------------------------------------------
+
+// Bottom sheet with the text field. Returns the saved overlay, or null when
+// the sheet was closed without saving.
+Future<LiveOverlay?> showOverlayEditor(
+  BuildContext context, {
+  required int streamId,
+  required String initialText,
+}) {
+  return showModalBottomSheet<LiveOverlay>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) =>
+        _OverlayEditor(streamId: streamId, initialText: initialText),
+  );
+}
+
+class _OverlayEditor extends StatefulWidget {
+  final int streamId;
+  final String initialText;
+  const _OverlayEditor({required this.streamId, required this.initialText});
+
+  @override
+  State<_OverlayEditor> createState() => _OverlayEditorState();
+}
+
+class _OverlayEditorState extends State<_OverlayEditor> {
+  static const int _maxLength = 100;
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialText);
+  bool _saving = false;
+  String? _serverError;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _hasPhone => PhoneFilter.containsPhoneNumber(_controller.text);
+
+  Future<void> _save(String text) async {
+    if (_saving) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _saving = true;
+      _serverError = null;
+    });
+    try {
+      final overlay = await LiveStreamService.updateOverlay(
+          streamId: widget.streamId, text: text);
+      if (!mounted) return;
+      Navigator.pop(context, overlay);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _serverError = e.errorCode == 'phone_not_allowed'
+            ? 'Phone numbers are not allowed.'
+            : e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _serverError = 'Could not save the text. Please try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final length = _controller.text.characters.length;
+    final phone = _hasPhone;
+    final canShow = !_saving && !phone && _controller.text.trim().isNotEmpty;
+    final error = phone ? 'Phone numbers are not allowed.' : _serverError;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        padding: EdgeInsets.fromLTRB(
+            18, 12, 18, 16 + MediaQuery.of(context).viewPadding.bottom),
+        decoration: const BoxDecoration(
+          color: AppColors.darkSurface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.softGrey.withOpacity(0.5),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text('Text on your live',
+                style: TextStyle(
+                    color: AppColors.white,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            const Text(
+                'Everyone watching sees it on the video. Drag it to move it.',
+                style: TextStyle(color: AppColors.softGrey, fontSize: 13)),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 3,
+              minLines: 2,
+              inputFormatters: [LengthLimitingTextInputFormatter(_maxLength)],
+              onChanged: (_) => setState(() => _serverError = null),
+              style: const TextStyle(color: AppColors.white, fontSize: 15),
+              decoration: InputDecoration(
+                hintText: 'Write something for your viewers...',
+                hintStyle: const TextStyle(color: AppColors.softGrey),
+                filled: true,
+                fillColor: AppColors.darkBackground,
+                contentPadding: const EdgeInsets.all(14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: AppColors.primaryPink),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: Text(
+                      error ?? 'Phone numbers are not allowed.',
+                      key: ValueKey(error != null),
+                      style: TextStyle(
+                          color: error != null
+                              ? Colors.red.shade300
+                              : AppColors.softGrey,
+                          fontSize: 12.5),
+                    ),
+                  ),
+                ),
+                Text('$length/$_maxLength',
+                    style: const TextStyle(
+                        color: AppColors.softGrey, fontSize: 12.5)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (widget.initialText.trim().isNotEmpty) ...[
+                  Expanded(
+                    child: SizedBox(
+                      height: 50,
+                      child: OutlinedButton(
+                        onPressed: _saving ? null : () => _save(''),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.white,
+                          side: BorderSide(
+                              color: AppColors.softGrey.withOpacity(0.4)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(25)),
+                        ),
+                        child: const Text('Remove text'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                  flex: 2,
+                  child: SizedBox(
+                    height: 50,
+                    child: ElevatedButton(
+                      onPressed: canShow ? () => _save(_controller.text) : null,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryPink,
+                        disabledBackgroundColor:
+                            AppColors.primaryPink.withOpacity(0.35),
+                        foregroundColor: AppColors.white,
+                        disabledForegroundColor: Colors.white70,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(25)),
+                      ),
+                      child: _saving
+                          ? const TypingDots(color: AppColors.white)
+                          : const Text('Show on live',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

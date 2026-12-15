@@ -9,6 +9,7 @@ import 'package:videosdk/videosdk.dart'
 
 import '../model/comment_model.dart';
 import '../model/gift_item_model.dart';
+import '../model/live_stream_model.dart';
 import '../model/participant_model.dart';
 import '../model/user_model.dart';
 import '../model/wallet_model.dart';
@@ -436,9 +437,17 @@ List<ParticipantModel> applyFlowerDiamonds(
     return stage;
   }
   final recipientId = recipient['id'] as int;
+  // A gift to a guest also gives the host a share: the host's total changes too.
+  final hostId = flower['host_id'];
+  final hostTotal = flower['host_diamonds'];
   return [
     for (final p in stage)
-      if (p.id == recipientId) p.copyWith(diamonds: total.toInt()) else p,
+      if (p.id == recipientId)
+        p.copyWith(diamonds: total.toInt())
+      else if (hostId is int && hostTotal is num && p.id == hostId)
+        p.copyWith(diamonds: hostTotal.toInt())
+      else
+        p,
   ];
 }
 
@@ -578,7 +587,8 @@ class LiveStageGrid extends StatelessWidget {
     ].take(9).toList();
     if (people.isEmpty) return const SizedBox.shrink();
 
-    if (people.length == 1) return _tile(people[0]);
+    // Alone on stage: the tile fills the screen, so its badges start under the header.
+    if (people.length == 1) return _tile(people[0], topOffset: topInset);
 
     return Padding(
       padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
@@ -685,7 +695,7 @@ class LiveStageGrid extends StatelessWidget {
     );
   }
 
-  Widget _tile(ParticipantModel person) {
+  Widget _tile(ParticipantModel person, {double topOffset = 0}) {
     final isMe = person.id == myUserId;
     final isHost = person.role == 'host';
     return _LiveTile(
@@ -695,6 +705,7 @@ class LiveStageGrid extends StatelessWidget {
       isMe: isMe,
       selected: person.id == selectedId,
       onTap: () => onTapTile(person),
+      topOffset: topOffset,
       muted: !isHost && (person.muted || mutedIds.contains(person.id)),
       onFollow: (onFollow != null &&
               !isHost &&
@@ -717,6 +728,7 @@ class _LiveTile extends StatefulWidget {
   final VoidCallback onTap;
   final bool muted;
   final VoidCallback? onFollow; // the small "+" on the name label
+  final double topOffset; // keeps the badges clear of the header
 
   const _LiveTile({
     super.key,
@@ -727,6 +739,7 @@ class _LiveTile extends StatefulWidget {
     required this.onTap,
     this.muted = false,
     this.onFollow,
+    this.topOffset = 0,
   });
 
   @override
@@ -832,6 +845,7 @@ class _LiveTileState extends State<_LiveTile> {
       onTap: widget.onTap,
       muted: widget.muted,
       onFollow: widget.onFollow,
+      topOffset: widget.topOffset,
     );
   }
 }
@@ -846,6 +860,7 @@ class _LiveTileView extends StatelessWidget {
   final VoidCallback onTap;
   final bool muted;
   final VoidCallback? onFollow;
+  final double topOffset;
 
   const _LiveTileView({
     required this.person,
@@ -857,13 +872,12 @@ class _LiveTileView extends StatelessWidget {
     required this.onTap,
     this.muted = false,
     this.onFollow,
+    this.topOffset = 0,
   });
 
   @override
   Widget build(BuildContext context) {
-    final name = (person.fullName != null && person.fullName!.isNotEmpty)
-        ? person.fullName!
-        : person.username;
+    final name = person.username;
     final renderer = this.renderer;
     final isHost = person.role == 'host';
 
@@ -916,20 +930,28 @@ class _LiveTileView extends StatelessWidget {
               child: const SizedBox.expand(),
             ),
           ),
-          // Top left: the "Host" badge, or the diamonds this guest received.
+          // Top left: the diamonds this person received in this live. The host
+          // also has the "Host" badge next to them.
           Positioned(
-            top: pad,
+            top: pad + topOffset,
             left: pad,
             child: IgnorePointer(
-              child: isHost
-                  ? _HostBadge(compact: compact)
-                  : _DiamondChip(count: person.diamonds, compact: compact),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isHost) ...[
+                    _HostBadge(compact: compact),
+                    SizedBox(width: compact ? 3 : 5),
+                  ],
+                  _DiamondChip(count: person.diamonds, compact: compact),
+                ],
+              ),
             ),
           ),
           // Top right: who the flowers go to.
           if (selected)
             Positioned(
-              top: pad,
+              top: pad + topOffset,
               right: pad,
               child: IgnorePointer(
                 child: Container(
@@ -1091,12 +1113,18 @@ class _DiamondChip extends StatelessWidget {
                 color: Colors.white, size: size - 5),
           ),
           SizedBox(width: compact ? 3 : 4),
-          Text(
-            formatDiamondCount(count),
-            style: TextStyle(
-                color: AppColors.white,
-                fontSize: compact ? 10 : 12,
-                fontWeight: FontWeight.w700),
+          // The number counts up to the new total (like counting coins).
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: count.toDouble()),
+            duration: const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+            builder: (context, value, _) => Text(
+              formatDiamondCount(value.round()),
+              style: TextStyle(
+                  color: AppColors.white,
+                  fontSize: compact ? 10 : 12,
+                  fontWeight: FontWeight.w700),
+            ),
           ),
         ],
       ),
@@ -1131,10 +1159,7 @@ class LiveCommentList extends StatelessWidget {
         itemCount: comments.length,
         itemBuilder: (context, index) {
           final comment = comments[comments.length - 1 - index];
-          final name = (comment.user.fullName != null &&
-                  comment.user.fullName!.isNotEmpty)
-              ? comment.user.fullName!
-              : comment.user.username;
+          final name = comment.user.username;
           return Align(
             alignment: Alignment.centerLeft,
             child: GestureDetector(
@@ -1236,12 +1261,12 @@ class LiveInputBar extends StatelessWidget {
           ),
         ),
         if (onInvite != null) ...[
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           GestureDetector(
             onTap: onInvite,
             child: Container(
-              width: 46,
-              height: 46,
+              width: 48,
+              height: 48,
               decoration: BoxDecoration(
                 color: AppColors.darkSurface,
                 shape: BoxShape.circle,
@@ -1252,12 +1277,12 @@ class LiveInputBar extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(width: 8),
+        const SizedBox(width: 10),
         GestureDetector(
           onTap: onFlower,
           child: Container(
-            width: 46,
-            height: 46,
+            width: 48,
+            height: 48,
             decoration: BoxDecoration(
               color: AppColors.darkSurface,
               shape: BoxShape.circle,
@@ -1269,12 +1294,12 @@ class LiveInputBar extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 10),
         GestureDetector(
           onTap: onSend,
           child: Container(
-            width: 46,
-            height: 46,
+            width: 48,
+            height: 48,
             decoration: const BoxDecoration(
               color: AppColors.primaryPink,
               shape: BoxShape.circle,
@@ -1317,8 +1342,6 @@ class FlowerEvent {
   factory FlowerEvent.fromSocket(Map<String, dynamic> data, int counter) {
     String nameOf(dynamic user) {
       if (user is Map) {
-        final full = user['full_name'];
-        if (full is String && full.isNotEmpty) return full;
         final username = user['username'];
         if (username is String && username.isNotEmpty) return username;
       }
@@ -1464,24 +1487,124 @@ class _FlowerFloatState extends State<FlowerFloat>
 // Tapping a gift sends it at once (no loading screen, like a comment) and the
 // sheet stays open so several gifts can follow each other. The animation
 // itself arrives through the socket (onFlower).
+//
+// [block] is set when the gift would go to the person's own self (the host
+// has nobody on the stage yet, or has not chosen a guest). The sheet still
+// opens so the host can look at the gifts, and tapping one explains why it
+// cannot be sent in a dialog.
 Future<bool?> showFlowerGiftSheet(
   BuildContext context, {
   required int streamId,
   required ParticipantModel recipient,
+  GiftBlock? block,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => _GiftSheet(streamId: streamId, recipient: recipient),
+    builder: (_) =>
+        _GiftSheet(streamId: streamId, recipient: recipient, block: block),
+  );
+}
+
+// The words and the optional action of the "cannot send this gift" dialog.
+class GiftBlock {
+  final String title;
+  final String message;
+  final String actionLabel;
+  final VoidCallback? onAction; // runs after the dialog and the sheet closed
+
+  const GiftBlock({
+    required this.title,
+    required this.message,
+    required this.actionLabel,
+    this.onAction,
+  });
+}
+
+// Pop-up that grows in with a soft bounce. Returns true when the main
+// button was pressed, false/null when it was closed.
+Future<bool?> showGiftBlockedDialog(BuildContext context, GiftBlock block) {
+  return showGeneralDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close',
+    barrierColor: Colors.black54,
+    transitionDuration: const Duration(milliseconds: 320),
+    pageBuilder: (dialogContext, _, __) {
+      return Center(
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 28),
+            padding: const EdgeInsets.fromLTRB(24, 26, 24, 16),
+            constraints: const BoxConstraints(maxWidth: 360),
+            decoration: BoxDecoration(
+              color: AppColors.darkSurface,
+              borderRadius: BorderRadius.circular(26),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Image.asset('asset/flower.png', width: 72, height: 72),
+                const SizedBox(height: 16),
+                Text(block.title,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: AppColors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Text(block.message,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: AppColors.softGrey, fontSize: 14, height: 1.4)),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primaryPink,
+                      foregroundColor: AppColors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24)),
+                    ),
+                    child: Text(block.actionLabel,
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Close',
+                      style: TextStyle(color: AppColors.softGrey)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (_, animation, __, child) {
+      final curved =
+          CurvedAnimation(parent: animation, curve: Curves.easeOutBack);
+      return FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(curved), child: child),
+      );
+    },
   );
 }
 
 class _GiftSheet extends StatefulWidget {
   final int streamId;
   final ParticipantModel recipient;
+  final GiftBlock? block;
 
-  const _GiftSheet({required this.streamId, required this.recipient});
+  const _GiftSheet(
+      {required this.streamId, required this.recipient, this.block});
 
   @override
   State<_GiftSheet> createState() => _GiftSheetState();
@@ -1556,6 +1679,11 @@ class _GiftSheetState extends State<_GiftSheet> {
   // One tap = one gift sent. The balance changes on screen straight away and
   // the request runs in the background (the server answer only corrects it).
   void _tapGift(GiftItemModel item) {
+    final block = widget.block;
+    if (block != null) {
+      _explainBlock(block);
+      return;
+    }
     if (_wallet == null) return; // the balance has not loaded yet
     final cost = item.flowerCost * _multiplier;
     if (_flowersShown < cost) {
@@ -1574,6 +1702,13 @@ class _GiftSheetState extends State<_GiftSheet> {
       if (mounted) setState(() => _lastSentCode = null);
     });
     _sendInBackground(item, quantity, cost);
+  }
+
+  Future<void> _explainBlock(GiftBlock block) async {
+    final pressed = await showGiftBlockedDialog(context, block);
+    if (pressed != true || !mounted) return;
+    Navigator.pop(context); // close the gift list
+    block.onAction?.call();
   }
 
   Future<void> _sendInBackground(
@@ -1633,9 +1768,7 @@ class _GiftSheetState extends State<_GiftSheet> {
   @override
   Widget build(BuildContext context) {
     final r = widget.recipient;
-    final name = (r.fullName != null && r.fullName!.isNotEmpty)
-        ? r.fullName!
-        : r.username;
+    final name = widget.block == null ? r.username : '${r.username} (you)';
     final wallet = _wallet;
     final cheapest = _items.fold<int>(
         1 << 30, (m, i) => i.flowerCost < m ? i.flowerCost : m);
@@ -1668,8 +1801,8 @@ class _GiftSheetState extends State<_GiftSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Send a gift to',
-                          style: TextStyle(
+                      Text(widget.block == null ? 'Send a gift to' : 'Gifts',
+                          style: const TextStyle(
                               color: AppColors.softGrey, fontSize: 12)),
                       Text(
                         name,
@@ -1870,5 +2003,173 @@ class _GiftSheetState extends State<_GiftSheet> {
         ],
       ),
     );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The host's text box on top of the live video
+// ---------------------------------------------------------------------------
+
+// Shows what the host wrote, over the video feeds, with a see-through dark
+// background. Place it in the video area's Stack, above the stage grid.
+// The host (editable) can drag it anywhere and tap it to edit; everyone else
+// only sees it (touches pass through to the video below).
+class LiveTextBox extends StatefulWidget {
+  final LiveOverlay overlay;
+  final bool editable;
+  final void Function(double x, double y)? onMoved; // when a drag ends
+  final VoidCallback? onTap;
+
+  const LiveTextBox({
+    super.key,
+    required this.overlay,
+    this.editable = false,
+    this.onMoved,
+    this.onTap,
+  });
+
+  @override
+  State<LiveTextBox> createState() => _LiveTextBoxState();
+}
+
+class _LiveTextBoxState extends State<LiveTextBox> {
+  BuildContext? _boxContext; // the box, to measure it when a drag starts
+  double _x = 0.5;
+  double _y = 0.6;
+  bool _dragging = false;
+  Size _free = Size.zero; // area minus the box: what the box can travel
+
+  @override
+  void initState() {
+    super.initState();
+    _x = widget.overlay.x;
+    _y = widget.overlay.y;
+  }
+
+  @override
+  void didUpdateWidget(LiveTextBox old) {
+    super.didUpdateWidget(old);
+    if (!_dragging) {
+      _x = widget.overlay.x;
+      _y = widget.overlay.y;
+    }
+  }
+
+  void _dragStart(Size area) {
+    final renderObject = _boxContext?.findRenderObject();
+    final box = renderObject is RenderBox && renderObject.hasSize
+        ? renderObject.size
+        : Size.zero;
+    _free = Size(
+      (area.width - box.width).clamp(1.0, double.infinity),
+      (area.height - box.height).clamp(1.0, double.infinity),
+    );
+    setState(() => _dragging = true);
+  }
+
+  void _dragUpdate(DragUpdateDetails d) {
+    setState(() {
+      _x = (_x + d.delta.dx / _free.width).clamp(0.0, 1.0);
+      _y = (_y + d.delta.dy / _free.height).clamp(0.0, 1.0);
+    });
+  }
+
+  void _dragEnd() {
+    setState(() => _dragging = false);
+    widget.onMoved?.call(_x, _y);
+  }
+
+  Widget _box(double maxWidth) {
+    return Container(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+      decoration: BoxDecoration(
+        color: Colors.black.withOpacity(0.42),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: Colors.white.withOpacity(_dragging ? 0.45 : 0.14)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.editable) ...[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(Icons.open_with_rounded, color: AppColors.gold, size: 12),
+                SizedBox(width: 4),
+                Text('DRAG TO MOVE',
+                    style: TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 10,
+                        letterSpacing: 0.6,
+                        fontWeight: FontWeight.w700)),
+              ],
+            ),
+            const SizedBox(height: 4),
+          ],
+          Text(
+            widget.overlay.text,
+            style: const TextStyle(
+                color: AppColors.white, fontSize: 13, height: 1.35),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final show = !widget.overlay.isEmpty;
+    return LayoutBuilder(builder: (context, c) {
+      final area = Size(c.maxWidth, c.maxHeight);
+      final maxWidth = (area.width - 16).clamp(60.0, 230.0);
+      Widget content = show
+          ? Builder(builder: (ctx) {
+              _boxContext = ctx;
+              return _box(maxWidth);
+            })
+          : const SizedBox.shrink();
+      if (show && widget.editable) {
+        content = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onPanStart: (_) => _dragStart(area),
+          onPanUpdate: _dragUpdate,
+          onPanEnd: (_) => _dragEnd(),
+          onPanCancel: _dragEnd,
+          child: content,
+        );
+      }
+      // Align places the box at the same share of the free space on every
+      // phone size: left = x * (width - box width).
+      return IgnorePointer(
+        ignoring: !widget.editable,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: AnimatedAlign(
+            duration: _dragging
+                ? Duration.zero
+                : const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment(_x * 2 - 1, _y * 2 - 1),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.92, end: 1).animate(animation),
+                    child: child),
+              ),
+              child: KeyedSubtree(
+                key: ValueKey(show ? 'box' : 'none'),
+                child: content,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
   }
 }

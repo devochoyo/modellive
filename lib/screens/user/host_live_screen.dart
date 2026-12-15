@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 
 import '../../model/comment_model.dart';
 import '../../model/join_request_model.dart';
+import '../../model/live_stream_model.dart';
 import '../../model/participant_model.dart';
 import '../../model/user_model.dart';
+import '../../service/sound_service.dart';
 import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/live_stream_service.dart';
@@ -60,6 +62,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   String? _error;
 
   List<ParticipantModel> _stage = [];
+  LiveOverlay _overlay = const LiveOverlay(); // the text box on the video
   final List<CommentModel> _comments = [];
   final List<FlowerEvent> _flowers = [];
   int _flowerCounter = 0;
@@ -172,9 +175,6 @@ class _HostLiveScreenState extends State<HostLiveScreen>
 
   bool _isCurrent(int generation) => mounted && generation == _generation;
 
-  String _nameOf(String? fullName, String username) =>
-      (fullName != null && fullName.isNotEmpty) ? fullName : username;
-
   // ---------- Starting the stream ----------
 
   Future<void> _startLive() async {
@@ -191,14 +191,13 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       final me = await ProfileService.getMyProfile();
       Diagnostics.log('HOST', 'step 1/7 done: profile loaded (id=${me.id})');
       _myId = me.id;
-      _myName = _nameOf(me.fullName, me.username);
+      _myName = me.username;
       _myAvatar = me.avatarUrl;
       // The host's own camera shows right away.
       _set(() => _stage = [
             ParticipantModel(
               id: me.id,
               username: me.username,
-              fullName: me.fullName,
               avatarUrl: me.avatarUrl,
               role: 'host',
             ),
@@ -311,6 +310,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       final details = await LiveStreamService.getLiveStreamDetails(streamId: id);
       _set(() {
         if (details.participants.isNotEmpty) _stage = details.participants;
+        _overlay = details.overlay;
         _viewerCount = details.viewerCount;
         _likeCount = details.likeCount ?? _likeCount;
       });
@@ -348,11 +348,19 @@ class _HostLiveScreenState extends State<HostLiveScreen>
         _flowers.add(FlowerEvent.fromSocket(data, _flowerCounter));
         _stage = applyFlowerDiamonds(_stage, data);
       });
+      SoundService.giftReceived(); // chime, then coins counting
+
     });
 
     LiveStreamService.onViewerCount((count, display) {
       if (!_isCurrent(generation)) return;
       setState(() => _viewerCount = count);
+    });
+
+    // The text box was changed from another phone of the host.
+    LiveStreamService.onOverlay((overlay) {
+      if (!_isCurrent(generation)) return;
+      setState(() => _overlay = overlay);
     });
 
     LiveStreamService.onLikeCount((count) {
@@ -387,7 +395,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     // A viewer answered an invitation. Rejecting is told on the live screen.
     LiveStreamService.onInviteUpdate((inviteId, status, user) {
       if (!_isCurrent(generation)) return;
-      final name = user == null ? 'The viewer' : _nameOf(user.fullName, user.username);
+      final name = user == null ? 'The viewer' : user.username;
       if (status == 'rejected') {
         _snack('$name declined your invitation.');
       } else if (status == 'accepted') {
@@ -453,7 +461,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     final id = _streamId;
     // The host can never be removed with this control.
     if (id == null || guest.role != 'guest' || guest.id == _myId) return;
-    final name = _nameOf(guest.fullName, guest.username);
+    final name = guest.username;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -516,7 +524,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     final id = _streamId;
     if (id == null || guest.role != 'guest' || guest.id == _myId) return;
     final mute = !guest.muted;
-    final name = _nameOf(guest.fullName, guest.username);
+    final name = guest.username;
     try {
       await LiveStreamService.muteParticipant(
           streamId: id, userId: guest.id, muted: mute);
@@ -633,7 +641,6 @@ class _HostLiveScreenState extends State<HostLiveScreen>
           arguments: UserModel(
               id: person.id,
               username: person.username,
-              fullName: person.fullName,
               avatarUrl: person.avatarUrl)),
     );
   }
@@ -658,12 +665,50 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     final recipient = _recipient();
     if (id == null || !_isLive) return;
     if (recipient == null) {
-      _snack(_guests.isEmpty
-          ? 'Flowers can be sent to guests on your stage.'
-          : 'Tap a guest\'s video to choose who receives your gift.');
+      // The list of gifts always opens. Without a guest to receive, the host
+      // sees it for themselves and a dialog explains why nothing is sent.
+      final me = _stage.where((p) => p.id == _myId).toList();
+      if (me.isEmpty) return;
+      final noGuests = _guests.isEmpty;
+      await showFlowerGiftSheet(
+        context,
+        streamId: id,
+        recipient: me.first,
+        block: GiftBlock(
+          title: noGuests ? "You can't gift yourself" : 'Choose a guest',
+          message: noGuests
+              ? 'Gifts go to guests on your stage. Invite someone up, then '
+                  'tap their video to send one.'
+              : "Tap a guest's video to choose who receives your gift.",
+          actionLabel: noGuests ? 'Invite a viewer' : 'Choose a guest',
+          onAction: noGuests ? _openViewers : null,
+        ),
+      );
       return;
     }
     await showFlowerGiftSheet(context, streamId: id, recipient: recipient);
+  }
+
+  // ---------- Text on the video ----------
+
+  Future<void> _editOverlay() async {
+    final id = _streamId;
+    if (id == null || !_isLive) return;
+    final saved = await showOverlayEditor(context,
+        streamId: id, initialText: _overlay.text);
+    if (saved != null) _set(() => _overlay = saved);
+  }
+
+  // The host let go of the text box: everyone sees it in the new place.
+  Future<void> _moveOverlay(double x, double y) async {
+    final id = _streamId;
+    if (id == null) return;
+    _set(() => _overlay = LiveOverlay(text: _overlay.text, x: x, y: y));
+    try {
+      await LiveStreamService.updateOverlay(streamId: id, x: x, y: y);
+    } catch (_) {
+      // The next move saves the place again.
+    }
   }
 
   // ---------- Full screen ----------
@@ -832,7 +877,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
           // Controls below the video (hidden in full screen).
           if (!_fullScreen) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
               child: Row(
                 children: [
                   Expanded(
@@ -843,7 +888,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
                       onTap: _toggleFullScreen,
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: _controlButton(
                       icon: _allMuted
@@ -855,7 +900,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
                       onTap: _toggleMuteAll,
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: _controlButton(
                       icon: Icons.stop_circle_rounded,
@@ -869,7 +914,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
               child: LiveInputBar(
                 controller: _commentController,
                 onSend: _sendComment,
@@ -893,33 +938,36 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     return GestureDetector(
       onTap: loading ? null : onTap,
       child: Container(
-        height: 46,
+        height: 58,
         decoration: BoxDecoration(
           color: filled ? AppColors.deepPink : AppColors.darkSurface,
-          borderRadius: BorderRadius.circular(23),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
-              color: filled ? AppColors.deepPink : AppColors.softGrey.withOpacity(0.4)),
+              color: filled
+                  ? AppColors.deepPink
+                  : AppColors.softGrey.withOpacity(0.4)),
         ),
         child: Center(
           child: loading
               ? const TypingDots(color: AppColors.white, dotSize: 6)
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, color: AppColors.white, size: 19),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: FittedBox(
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, color: AppColors.white, size: 22),
+                      const SizedBox(height: 3),
+                      FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(label,
                             maxLines: 1,
                             style: const TextStyle(
                                 color: AppColors.white,
-                                fontSize: 13,
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold)),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
         ),
       ),
@@ -958,6 +1006,15 @@ class _HostLiveScreenState extends State<HostLiveScreen>
               ),
             ),
           ),
+          // The host's text box: above the videos, below the header and comments.
+          Positioned.fill(
+            child: LiveTextBox(
+              overlay: _overlay,
+              editable: true,
+              onMoved: _moveOverlay,
+              onTap: _editOverlay,
+            ),
+          ),
           Positioned(top: 10, left: 10, right: 10, child: _buildHeader()),
           // Join request cards on the right side.
           if (_requests.isNotEmpty)
@@ -989,6 +1046,31 @@ class _HostLiveScreenState extends State<HostLiveScreen>
               ],
             ),
           ),
+          // Pencil: write the text that shows on the live.
+          if (_isLive)
+            Positioned(
+              right: 14,
+              bottom: 168,
+              child: GestureDetector(
+                onTap: _editOverlay,
+                child: Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryPink,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.primaryPink.withOpacity(0.45),
+                        blurRadius: 12,
+                      ),
+                    ],
+                  ),
+                  child: const Icon(Icons.edit_rounded,
+                      color: AppColors.white, size: 22),
+                ),
+              ),
+            ),
           // Flower gifts floating up (from the real socket events).
           Positioned.fill(
             child: IgnorePointer(
@@ -1134,7 +1216,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   }
 
   Widget _buildRequestCard(JoinRequestModel request) {
-    final name = _nameOf(request.user.fullName, request.user.username);
+    final name = request.user.username;
     final action = _processing[request.id];
     final busy = action != null;
 

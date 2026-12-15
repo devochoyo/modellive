@@ -28,7 +28,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _profileFormKey = GlobalKey<FormState>();
   final _passwordFormKey = GlobalKey<FormState>();
 
-  final _nameController = TextEditingController();
   final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
   final _emailPasswordController = TextEditingController();
@@ -67,7 +66,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   @override
   void dispose() {
-    _nameController.dispose();
     _usernameController.dispose();
     _emailController.dispose();
     _emailPasswordController.dispose();
@@ -79,7 +77,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   void _fill(ProfileModel profile) {
     _profile = profile;
-    _nameController.text = profile.fullName ?? '';
     _usernameController.text = profile.username;
     _emailController.text = profile.email ?? '';
   }
@@ -129,15 +126,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (_saving || profile == null) return;
     if (!_profileFormKey.currentState!.validate()) return;
 
-    final name = _nameController.text.trim();
     final username = _usernameController.text.trim().toLowerCase();
     final email = _emailController.text.trim().toLowerCase();
 
     // Send only what changed.
-    final nameChanged = name != (profile.fullName ?? '');
     final usernameChanged = username != profile.username;
     final emailChanged = _emailChanged;
-    if (!nameChanged && !usernameChanged && !emailChanged) {
+    if (!usernameChanged && !emailChanged) {
       _snack('Nothing to save: you have not changed anything.');
       return;
     }
@@ -149,7 +144,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     });
     try {
       final updated = await ProfileService.updateMyProfile(
-        fullName: nameChanged ? name : null,
         username: usernameChanged ? username : null,
         email: emailChanged ? email : null,
         currentPassword: emailChanged ? _emailPasswordController.text : null,
@@ -349,20 +343,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _sectionTitle('Your details'),
-          TextFormField(
-            controller: _nameController,
-            textCapitalization: TextCapitalization.words,
-            decoration:
-                _decoration(label: 'Full name', icon: Icons.person_outline),
-            validator: (value) {
-              final text = (value ?? '').trim();
-              if (text.length < 2 || text.length > 120) {
-                return 'Enter a name between 2 and 120 characters.';
-              }
-              return null;
-            },
-          ),
-          const SizedBox(height: 14),
           TextFormField(
             controller: _usernameController,
             autocorrect: false,

@@ -104,6 +104,34 @@ class LiveStreamService {
     return (response['data']?['status'] ?? 'live').toString();
   }
 
+  // Viewer or guest: reports this live to the admin. [reason] is one of
+  // nudity, harassment, scam, violence, underage, other.
+  static Future<void> reportLiveStream({
+    required int streamId,
+    required String reason,
+    required String details,
+  }) async {
+    await ApiService.post('/live/streams/$streamId/report',
+        body: {'reason': reason, 'details': details});
+  }
+
+  // Host: the text box on the video. Send [text] (empty removes it) and/or
+  // the position. Phone numbers are refused (errorCode "phone_not_allowed").
+  static Future<LiveOverlay> updateOverlay({
+    required int streamId,
+    String? text,
+    double? x,
+    double? y,
+  }) async {
+    final response = await ApiService.put('/live/streams/$streamId/overlay',
+        body: {
+          if (text != null) 'text': text,
+          if (x != null) 'x': x,
+          if (y != null) 'y': y,
+        });
+    return LiveOverlay.fromJson(response['data']['overlay']);
+  }
+
   // Host: invites a viewer to the stage. They get an Accept / Reject pop-up.
   static Future<LiveInviteModel> inviteViewer({
     required int streamId,
@@ -400,6 +428,11 @@ class LiveStreamService {
       }
       callback(participants);
     });
+  }
+
+  // The host changed or moved the text box.
+  static void onOverlay(void Function(LiveOverlay overlay) callback) {
+    _listen('stream:overlay', (data) => callback(LiveOverlay.fromJson(data)));
   }
 
   static void onStreamEnded(void Function() callback) {

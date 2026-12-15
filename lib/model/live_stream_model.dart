@@ -1,6 +1,29 @@
 import 'participant_model.dart';
 import 'user_model.dart';
 
+// The text box the host shows on top of the video. [x] and [y] (0 to 1) say
+// where it sits inside the free space of the video area.
+class LiveOverlay {
+  final String text;
+  final double x;
+  final double y;
+
+  const LiveOverlay({this.text = '', this.x = 0.5, this.y = 0.6});
+
+  bool get isEmpty => text.trim().isEmpty;
+
+  factory LiveOverlay.fromJson(dynamic json) {
+    if (json is! Map) return const LiveOverlay();
+    double axis(dynamic v, double fallback) =>
+        v is num ? v.toDouble().clamp(0.0, 1.0) : fallback;
+    return LiveOverlay(
+      text: json['text'] is String ? json['text'] : '',
+      x: axis(json['x'], 0.5),
+      y: axis(json['y'], 0.6),
+    );
+  }
+}
+
 // A live stream. The same model is used for the Home feed, stream details,
 // create/join responses and the small "live_stream" object in a public profile.
 class LiveStreamModel {
@@ -14,6 +37,7 @@ class LiveStreamModel {
   final DateTime? startedAt;
   final UserModel? host;
   final List<ParticipantModel> participants; // only in stream details
+  final LiveOverlay overlay; // the host's text box
 
   // Only returned by the create/join responses (next to "stream").
   final String? role; // "host", "guest" or "viewer"
@@ -33,6 +57,7 @@ class LiveStreamModel {
     this.startedAt,
     this.host,
     this.participants = const [],
+    this.overlay = const LiveOverlay(),
     this.role,
     this.roomId,
     this.participantId,
@@ -61,6 +86,7 @@ class LiveStreamModel {
           json['started_at'] == null ? null : DateTime.parse(json['started_at']),
       host: json['host'] == null ? null : UserModel.fromJson(json['host']),
       participants: participantList,
+      overlay: LiveOverlay.fromJson(json['overlay']),
     );
   }
 
@@ -79,6 +105,7 @@ class LiveStreamModel {
       startedAt: stream.startedAt,
       host: stream.host,
       participants: stream.participants,
+      overlay: stream.overlay,
       role: json['role'],
       roomId: json['room_id'],
       participantId: json['participant_id'],
