@@ -11,6 +11,7 @@ import '../../model/user_model.dart';
 import '../../service/sound_service.dart';
 import '../../service/api_service.dart';
 import '../../service/diagnostics_service.dart';
+import '../../service/gift_service.dart';
 import '../../service/live_stream_service.dart';
 import '../../service/profile_service.dart';
 import '../../service/screen_awake_service.dart';
@@ -637,12 +638,49 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       },
       onToggleMute: () => _toggleGuestMute(person),
       onRemove: () => _removeGuest(person),
+      onReportOrBlock: () {
+        final id = _streamId;
+        if (id == null) return;
+        showPersonOptions(context,
+            streamId: id, userId: person.id, name: person.username);
+      },
       onViewProfile: () => Navigator.of(context).pushNamed('/public-profile',
           arguments: UserModel(
               id: person.id,
               username: person.username,
               avatarUrl: person.avatarUrl)),
     );
+  }
+
+  // Long-press on a guest's video: the guest takes the big picture (or gives
+  // it back). The server tells every phone, so everyone sees the swap.
+  Future<void> _onLongPressTile(ParticipantModel person) async {
+    final id = _streamId;
+    if (id == null || !_isLive) return;
+    final current = LiveStreamService.featuredUserId.value;
+    if (person.role == 'host') {
+      // The host's own tile: only meaningful while a guest is in the big picture.
+      if (current == null) return;
+      final ok = await showFullScreenChoice(context,
+          name: person.username, featured: true);
+      if (ok) _setFeatured(id, null);
+      return;
+    }
+    final featured = current == person.id;
+    final ok = await showFullScreenChoice(context,
+        name: person.username, featured: featured);
+    if (ok) _setFeatured(id, featured ? null : person.id);
+  }
+
+  Future<void> _setFeatured(int streamId, int? userId) async {
+    try {
+      await LiveStreamService.setFeatured(streamId: streamId, userId: userId);
+      LiveStreamService.featuredUserId.value = userId; // at once on this phone
+    } on ApiException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('Could not change the big picture. Please try again.');
+    }
   }
 
   // ---------- Flowers ----------
@@ -778,14 +816,27 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   // Cleans up and returns to Home.
   // The screen closes at once; the clean-up (video room, socket) runs in the
   // background so nobody waits for the network.
-  void _finish(String? message) {
+  // The host always lands on the wallet after a live; if gifts earned
+  // diamonds, it opens with the "Congratulations" dialog.
+  Future<void> _finish(String? message) async {
     if (_finishing) return;
     _finishing = true;
     _statusTimer?.cancel();
+    final id = _streamId;
+    var earned = 0;
+    if (id != null) {
+      try {
+        earned = await GiftService.getMyEarnings(id)
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
     final cleanup = _cleanup();
     if (!mounted) return;
     if (message != null) _snack(message);
-    Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+    final navigator = Navigator.of(context);
+    navigator.pushNamedAndRemoveUntil('/home', (route) => false);
+    navigator.pushNamed('/balance',
+        arguments: <String, dynamic>{'earnedDiamonds': earned, 'asHost': true});
     unawaited(cleanup);
   }
 
@@ -794,6 +845,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     if (_cleanedUp) return;
     _cleanedUp = true;
     _generation++;
+    LiveStreamService.featuredUserId.value = null;
     final id = _streamId;
     Diagnostics.log('HOST', 'cleanup: leaving socket and video room...');
 
@@ -985,6 +1037,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
             myUserId: _myId,
             selectedId: _selectedId, // outline only a person who was tapped
             onTapTile: _onTapTile,
+            onLongPressTile: _onLongPressTile,
             // Keep the tiles below the header and above the comments.
             topInset: 56,
             bottomInset: 164,

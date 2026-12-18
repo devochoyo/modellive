@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Build
@@ -207,6 +209,23 @@ class MainActivity : FlutterActivity() {
                             if (id != null && soundReady.contains(id)) {
                                 soundPool?.play(id, 1f, 1f, 1, 0, 1f)
                             }
+                            result.success(null)
+                        }
+                        "appBuild" -> {
+                            // The installed build number (versionCode).
+                            val info = packageManager.getPackageInfo(packageName, 0)
+                            result.success(
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                                    info.longVersionCode.toInt()
+                                else
+                                    @Suppress("DEPRECATION") info.versionCode
+                            )
+                        }
+                        "openUrl" -> {
+                            // The Play Store page (or any link) for the update.
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as? String ?: ""))
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
                             result.success(null)
                         }
                         else -> result.notImplemented()

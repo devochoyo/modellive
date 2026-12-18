@@ -16,7 +16,9 @@ import '../model/wallet_model.dart';
 import '../screens/colors.dart';
 import '../service/api_service.dart';
 import '../service/diagnostics_service.dart';
+import '../service/app_config_service.dart';
 import '../service/gift_service.dart';
+import '../service/live_stream_service.dart';
 import '../service/videosdk_service.dart';
 import '../service/wallet_service.dart';
 
@@ -535,19 +537,29 @@ String formatDiamondCount(int n) {
   return n.toString();
 }
 
-// The people on stage as real video, laid out like TikTok live:
-//  - 1 person fills the area;
-//  - 2 people sit side by side;
-//  - 3 to 6 people are tall tiles in a grid (3 across, 2 rows for 6);
-//  - 7 to 9 people: the host is one big tile on the left and the guests are
-//    small tiles in two columns on the right.
+// The people on stage as real video, laid out like TikTok live. The video
+// area is one fixed frame that never grows past its size: only the tiles
+// inside it are re-arranged.
+//  - 1 person fills the screen;
+//  - 2 people sit side by side (or the guest is a small picture in a corner);
+//  - 3 people: the host on the left and the two guests stacked on the right;
+//  - 4 to 9 people: the host on the left and the guests in two columns on the
+//    right, row by row (free spaces stay empty until someone joins);
+//  - "equal" arranges everyone in a grid of the same size.
+// The admin picks the arrangement for each head-count (Layouts page), see
+// AppConfigService. The host's tile is the big one; the host can swap a guest
+// into it (featuredId): that guest takes the big tile and the host the
+// guest's place (LiveStreamService.featuredUserId).
 // Every guest tile shows the diamonds that guest received in this live, the
-// host tile shows a "Host" badge. Tapping a tile calls onTapTile.
+// host tile shows a "Host" badge. Tapping a tile calls onTapTile; the host
+// long-presses a tile to give or take back the big picture.
 class LiveStageGrid extends StatelessWidget {
   final List<ParticipantModel> stage;
   final int? myUserId;
   final int? selectedId; // the flower recipient (pink outline)
   final void Function(ParticipantModel person) onTapTile;
+  // The host long-presses a guest tile (null: nothing happens).
+  final void Function(ParticipantModel person)? onLongPressTile;
   // Everyone the host muted (a small crossed-out microphone is shown).
   final Set<int> mutedIds;
   // Viewer screen: shows the small "+" (follow) on guest tiles. Tapping it
@@ -565,6 +577,7 @@ class LiveStageGrid extends StatelessWidget {
     required this.myUserId,
     required this.selectedId,
     required this.onTapTile,
+    this.onLongPressTile,
     this.mutedIds = const {},
     this.onFollow,
     this.followedIds = const {},
@@ -572,14 +585,81 @@ class LiveStageGrid extends StatelessWidget {
     this.bottomInset = 0,
   });
 
-  static const double _gap = 3;
-  // A TikTok tile in the grid is a little taller than it is wide.
-  static const double _gridAspect = 0.69; // width / height
-  // The small tiles beside the big host tile are almost square.
-  static const double _smallAspect = 1.03;
+  static const double _gap = 4;
+  // The frame is a little taller than it is wide (like TikTok's live frame).
+  static const double _frameAspect = 1.22; // height / width
+
+  // The tile rectangles for [count] people inside a frame of [size] and the
+  // empty spaces that stay free. Index 0 is the big tile. [mode] is one of
+  // side, pip, column, top, equal, host_grid (AppConfigService.layoutFor).
+  static ({List<Rect> tiles, List<Rect> blanks}) layoutRects(
+      int count, String mode, Size size) {
+    final w = size.width, h = size.height, g = _gap;
+    final tiles = <Rect>[];
+    final blanks = <Rect>[];
+    if (count <= 1) {
+      tiles.add(Rect.fromLTWH(0, 0, w, h));
+    } else if (count == 2) {
+      if (mode == 'pip') {
+        final pw = w * 0.33, ph = h * 0.28;
+        tiles.add(Rect.fromLTWH(0, 0, w, h));
+        tiles.add(Rect.fromLTWH(w - pw - 8, h - ph - 8, pw, ph));
+      } else {
+        final half = (w - g) / 2;
+        tiles.add(Rect.fromLTWH(0, 0, half, h));
+        tiles.add(Rect.fromLTWH(half + g, 0, half, h));
+      }
+    } else if (mode == 'equal') {
+      final cols = count <= 4 ? 2 : 3;
+      final rows = (count / cols).ceil();
+      final cw = (w - (cols - 1) * g) / cols;
+      final ch = (h - (rows - 1) * g) / rows;
+      for (int i = 0; i < count; i++) {
+        tiles.add(Rect.fromLTWH((i % cols) * (cw + g), (i ~/ cols) * (ch + g), cw, ch));
+      }
+    } else if (mode == 'top' && count == 3) {
+      final topH = h * 0.58;
+      final cw = (w - g) / 2;
+      tiles.add(Rect.fromLTWH(0, 0, w, topH));
+      tiles.add(Rect.fromLTWH(0, topH + g, cw, h - topH - g));
+      tiles.add(Rect.fromLTWH(cw + g, topH + g, cw, h - topH - g));
+    } else {
+      // The host on the left half, the guests on the right half.
+      final hostW = (w - g) / 2;
+      final gx = hostW + g;
+      final gw = w - gx;
+      tiles.add(Rect.fromLTWH(0, 0, hostW, h));
+      if (count == 3) {
+        final ch = (h - g) / 2;
+        tiles.add(Rect.fromLTWH(gx, 0, gw, ch));
+        tiles.add(Rect.fromLTWH(gx, ch + g, gw, ch));
+      } else {
+        final cw = (gw - g) / 2;
+        final rh = (h - 3 * g) / 4;
+        for (int i = 0; i < 8; i++) {
+          final slot = Rect.fromLTWH(
+              gx + (i % 2) * (cw + g), (i ~/ 2) * (rh + g), cw, rh);
+          if (i < count - 1) {
+            tiles.add(slot);
+          } else {
+            blanks.add(slot);
+          }
+        }
+      }
+    }
+    return (tiles: tiles, blanks: blanks);
+  }
 
   @override
   Widget build(BuildContext context) {
+    // Rebuilds when the host swaps a guest into (or out of) the big picture.
+    return ValueListenableBuilder<int?>(
+      valueListenable: LiveStreamService.featuredUserId,
+      builder: (context, _, __) => _build(context),
+    );
+  }
+
+  Widget _build(BuildContext context) {
     // The host first, then the guests in the order the server gave.
     final people = <ParticipantModel>[
       ...stage.where((p) => p.role == 'host'),
@@ -590,108 +670,55 @@ class LiveStageGrid extends StatelessWidget {
     // Alone on stage: the tile fills the screen, so its badges start under the header.
     if (people.length == 1) return _tile(people[0], topOffset: topInset);
 
+    // A guest in the big tile: the host takes that guest's place.
+    final order = List<ParticipantModel>.from(people);
+    final featuredId = LiveStreamService.featuredUserId.value;
+    final featuredIndex = featuredId == null
+        ? -1
+        : people.indexWhere((p) => p.id == featuredId && p.role != 'host');
+    if (featuredIndex > 0) {
+      order[0] = people[featuredIndex];
+      order[featuredIndex] = people[0];
+    }
+
     return Padding(
       padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
       child: LayoutBuilder(builder: (context, c) {
-        if (people.length == 2) return _twoPeople(people, c);
-        if (people.length <= 6) return _evenGrid(people, c);
-        return _hostBig(people, c);
+        // One frame, never taller than the free area; it sits a little above
+        // the middle so the comments below it have room.
+        final frameW = c.maxWidth;
+        final frameH = math.min(c.maxHeight, frameW * _frameAspect);
+        final top = (c.maxHeight - frameH) * 0.4;
+        final layout = layoutRects(order.length,
+            AppConfigService.layoutFor(order.length), Size(frameW, frameH));
+
+        final children = <Widget>[
+          for (final blank in layout.blanks)
+            Positioned.fromRect(
+              rect: blank.shift(Offset(0, top)),
+              child: IgnorePointer(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.white.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ),
+          for (int i = 0; i < order.length; i++)
+            AnimatedPositioned(
+              key: ValueKey('slot-${order[i].id}'),
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              left: layout.tiles[i].left,
+              top: layout.tiles[i].top + top,
+              width: layout.tiles[i].width,
+              height: layout.tiles[i].height,
+              child: _tile(order[i]),
+            ),
+        ];
+        return Stack(children: children);
       }),
-    );
-  }
-
-  // Two portrait 9:16 tiles side by side, centred in the area.
-  Widget _twoPeople(List<ParticipantModel> people, BoxConstraints c) {
-    double w = (c.maxWidth - _gap) / 2;
-    double h = w * 16 / 9;
-    if (h > c.maxHeight) {
-      h = c.maxHeight;
-      w = h * 9 / 16;
-    }
-    return Center(
-      child: SizedBox(
-        width: w * 2 + _gap,
-        height: h,
-        child: Row(
-          children: [
-            SizedBox(width: w, height: h, child: _tile(people[0])),
-            const SizedBox(width: _gap),
-            SizedBox(width: w, height: h, child: _tile(people[1])),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // 3 people: one row of three. 4: 2 x 2. 5 and 6: three across, two rows
-  // (a short last row is centred).
-  Widget _evenGrid(List<ParticipantModel> people, BoxConstraints c) {
-    final columns = people.length == 4 ? 2 : 3;
-    final rowCount = (people.length / columns).ceil();
-    double w = (c.maxWidth - _gap * (columns - 1)) / columns;
-    double h = w / _gridAspect;
-    final totalHeight = h * rowCount + _gap * (rowCount - 1);
-    if (totalHeight > c.maxHeight && c.maxHeight > 0) {
-      final scale = (c.maxHeight - _gap * (rowCount - 1)) / (h * rowCount);
-      w *= scale;
-      h *= scale;
-    }
-    final rows = <Widget>[];
-    for (int start = 0; start < people.length; start += columns) {
-      final cells = <Widget>[];
-      for (int i = start; i < start + columns && i < people.length; i++) {
-        if (cells.isNotEmpty) cells.add(const SizedBox(width: _gap));
-        cells.add(SizedBox(width: w, height: h, child: _tile(people[i])));
-      }
-      if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
-      rows.add(Row(mainAxisAlignment: MainAxisAlignment.center, children: cells));
-    }
-    return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: rows),
-    );
-  }
-
-  // 7 to 9 people: the host is a big tile (two columns wide) on the left,
-  // the guests are small tiles in two columns on the right.
-  Widget _hostBig(List<ParticipantModel> people, BoxConstraints c) {
-    final guests = people.sublist(1);
-    final rowCount = (guests.length / 2).ceil();
-    double colW = (c.maxWidth - _gap * 3) / 4;
-    double smallH = colW / _smallAspect;
-    final totalHeight = smallH * rowCount + _gap * (rowCount - 1);
-    if (totalHeight > c.maxHeight && c.maxHeight > 0) {
-      final scale = (c.maxHeight - _gap * (rowCount - 1)) / (smallH * rowCount);
-      colW *= scale;
-      smallH *= scale;
-    }
-    final bigW = colW * 2 + _gap;
-    final bigH = smallH * rowCount + _gap * (rowCount - 1);
-
-    final rightRows = <Widget>[];
-    for (int start = 0; start < guests.length; start += 2) {
-      final cells = <Widget>[
-        SizedBox(width: colW, height: smallH, child: _tile(guests[start])),
-        const SizedBox(width: _gap),
-        start + 1 < guests.length
-            ? SizedBox(width: colW, height: smallH, child: _tile(guests[start + 1]))
-            : SizedBox(width: colW, height: smallH),
-      ];
-      if (rightRows.isNotEmpty) rightRows.add(const SizedBox(height: _gap));
-      rightRows.add(Row(children: cells));
-    }
-
-    return Center(
-      child: SizedBox(
-        width: bigW + _gap + colW * 2 + _gap,
-        height: bigH,
-        child: Row(
-          children: [
-            SizedBox(width: bigW, height: bigH, child: _tile(people[0])),
-            const SizedBox(width: _gap),
-            Column(children: rightRows),
-          ],
-        ),
-      ),
     );
   }
 
@@ -705,6 +732,9 @@ class LiveStageGrid extends StatelessWidget {
       isMe: isMe,
       selected: person.id == selectedId,
       onTap: () => onTapTile(person),
+      onLongPress: onLongPressTile == null
+          ? null
+          : () => onLongPressTile!(person),
       topOffset: topOffset,
       muted: !isHost && (person.muted || mutedIds.contains(person.id)),
       onFollow: (onFollow != null &&
@@ -726,6 +756,7 @@ class _LiveTile extends StatefulWidget {
   final bool isMe;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool muted;
   final VoidCallback? onFollow; // the small "+" on the name label
   final double topOffset; // keeps the badges clear of the header
@@ -737,6 +768,7 @@ class _LiveTile extends StatefulWidget {
     required this.isMe,
     required this.selected,
     required this.onTap,
+    this.onLongPress,
     this.muted = false,
     this.onFollow,
     this.topOffset = 0,
@@ -843,6 +875,7 @@ class _LiveTileState extends State<_LiveTile> {
       isMe: widget.isMe,
       selected: widget.selected,
       onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       muted: widget.muted,
       onFollow: widget.onFollow,
       topOffset: widget.topOffset,
@@ -858,6 +891,7 @@ class _LiveTileView extends StatelessWidget {
   final bool isMe;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool muted;
   final VoidCallback? onFollow;
   final double topOffset;
@@ -870,6 +904,7 @@ class _LiveTileView extends StatelessWidget {
     required this.isMe,
     required this.selected,
     required this.onTap,
+    this.onLongPress,
     this.muted = false,
     this.onFollow,
     this.topOffset = 0,
@@ -927,6 +962,7 @@ class _LiveTileView extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
+              onLongPress: onLongPress,
               child: const SizedBox.expand(),
             ),
           ),
@@ -1483,15 +1519,16 @@ class _FlowerFloatState extends State<FlowerFloat>
 
 // ---------- Gift bottom sheet ----------
 
-// Opens the gift sheet: the flower and the other gifts, with 1x / 2x / 5x.
-// Tapping a gift sends it at once (no loading screen, like a comment) and the
-// sheet stays open so several gifts can follow each other. The animation
+// Opens the gift sheet: the flower and the other gifts (price in coins, how
+// many the person owns), with 1x / 2x / 5x. Tapping a gift selects it and the
+// Send button sends it; owned gifts are used first, the rest is paid in coins.
+// The sheet stays open so several gifts can follow each other. The animation
 // itself arrives through the socket (onFlower).
 //
 // [block] is set when the gift would go to the person's own self (the host
 // has nobody on the stage yet, or has not chosen a guest). The sheet still
 // opens so the host can look at the gifts, and tapping one explains why it
-// cannot be sent in a dialog.
+// cannot be sent in a dialog when Send is pressed.
 Future<bool?> showFlowerGiftSheet(
   BuildContext context, {
   required int streamId,
@@ -1617,15 +1654,13 @@ class _GiftSheetState extends State<_GiftSheet> {
       const [GiftItemModel.flower]; // the list is refreshed below
   WalletModel? _wallet;
   bool _loadingWallet = true;
-  int _serverFlowers = 0; // the balance the server last told us
-  int _pendingCost = 0; // gifts on their way (taken off the shown balance)
+  bool _sending = false;
+  String? _selectedCode; // nothing is sent until the person presses Send
   int _multiplier = 1;
   String? _message;
   String? _lastSentCode; // the tile that just "pulsed"
   int _sentFlash = 0; // "xN" shown on that tile
   Timer? _flashTimer;
-
-  int get _flowersShown => _serverFlowers - _pendingCost;
 
   @override
   void initState() {
@@ -1640,11 +1675,30 @@ class _GiftSheetState extends State<_GiftSheet> {
     super.dispose();
   }
 
+  GiftItemModel? get _selected {
+    for (final item in _items) {
+      if (item.code == _selectedCode) return item;
+    }
+    return null;
+  }
+
+  // How many of this gift the person owns (the wallet is the fresher source).
+  int _ownedOf(GiftItemModel item) => _wallet?.gifts[item.code] ?? item.owned;
+
+  // Coins this send costs: the gifts already owned are used first.
+  int _coinsToPay(GiftItemModel item) {
+    final missing = _multiplier - _ownedOf(item);
+    return missing > 0 ? missing * item.coinCost : 0;
+  }
+
   Future<void> _loadItems() async {
     try {
       final items = await GiftService.getGiftItems();
       if (!mounted) return;
-      setState(() => _items = items);
+      setState(() {
+        _items = items;
+        if (_selected == null) _selectedCode = null;
+      });
     } catch (_) {
       // Keep what is shown (the cached list or the plain flower).
     }
@@ -1657,7 +1711,6 @@ class _GiftSheetState extends State<_GiftSheet> {
       if (!mounted) return;
       setState(() {
         _wallet = wallet;
-        _serverFlowers = wallet.flowers;
         _loadingWallet = false;
         _message = null;
       });
@@ -1676,32 +1729,12 @@ class _GiftSheetState extends State<_GiftSheet> {
     });
   }
 
-  // One tap = one gift sent. The balance changes on screen straight away and
-  // the request runs in the background (the server answer only corrects it).
-  void _tapGift(GiftItemModel item) {
-    final block = widget.block;
-    if (block != null) {
-      _explainBlock(block);
-      return;
-    }
-    if (_wallet == null) return; // the balance has not loaded yet
-    final cost = item.flowerCost * _multiplier;
-    if (_flowersShown < cost) {
-      setState(() => _message = 'You do not have enough flowers for this gift.');
-      return;
-    }
-    final quantity = _multiplier;
+  // Tapping a gift only selects it. The Send button sends it.
+  void _selectGift(GiftItemModel item) {
     setState(() {
-      _pendingCost += cost;
+      _selectedCode = item.code;
       _message = null;
-      _sentFlash = _lastSentCode == item.code ? _sentFlash + quantity : quantity;
-      _lastSentCode = item.code;
     });
-    _flashTimer?.cancel();
-    _flashTimer = Timer(const Duration(milliseconds: 900), () {
-      if (mounted) setState(() => _lastSentCode = null);
-    });
-    _sendInBackground(item, quantity, cost);
   }
 
   Future<void> _explainBlock(GiftBlock block) async {
@@ -1711,13 +1744,32 @@ class _GiftSheetState extends State<_GiftSheet> {
     block.onAction?.call();
   }
 
-  Future<void> _sendInBackground(
-      GiftItemModel item, int quantity, int cost) async {
-    // One id per tap. A network error retries with the SAME id, so the gift
+  void _pressSend() {
+    final block = widget.block;
+    if (block != null) {
+      _explainBlock(block);
+      return;
+    }
+    final item = _selected;
+    if (item == null || _sending || _wallet == null) return;
+    final coins = _coinsToPay(item);
+    if (coins > _wallet!.coins) {
+      setState(() => _message = 'You do not have enough coins for this gift.');
+      return;
+    }
+    _send(item, _multiplier);
+  }
+
+  Future<void> _send(GiftItemModel item, int quantity) async {
+    setState(() {
+      _sending = true;
+      _message = null;
+    });
+    // One id per press. A network error retries with the SAME id, so the gift
     // is never charged twice.
     final requestId = const Uuid().v4();
     ApiException? failure;
-    int? flowersLeft;
+    WalletModel? newWallet;
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
         final result = await GiftService.sendFlowerGift(
@@ -1727,7 +1779,7 @@ class _GiftSheetState extends State<_GiftSheet> {
           requestId: requestId,
           itemCode: item.code,
         );
-        flowersLeft = result.flowersLeft;
+        newWallet = result.wallet;
         failure = null;
         break;
       } on ApiException catch (e) {
@@ -1742,25 +1794,33 @@ class _GiftSheetState extends State<_GiftSheet> {
     }
     if (!mounted) return;
     final error = failure;
-    final left = flowersLeft;
+    final fresh = newWallet;
     setState(() {
-      _pendingCost -= cost;
-      if (left != null) {
-        // Several gifts can be in flight: the lowest answer is the latest.
-        _serverFlowers = left < _serverFlowers ? left : _serverFlowers;
+      _sending = false;
+      if (fresh != null) {
+        _wallet = fresh;
+        _sentFlash = _lastSentCode == item.code ? _sentFlash + quantity : quantity;
+        _lastSentCode = item.code;
       } else if (error != null) {
         _message = error.message;
       }
     });
-    if (error?.errorCode == 'insufficient_flowers' ||
+    if (fresh != null) {
+      _flashTimer?.cancel();
+      _flashTimer = Timer(const Duration(milliseconds: 900), () {
+        if (mounted) setState(() => _lastSentCode = null);
+      });
+    }
+    if (error?.errorCode == 'insufficient_coins' ||
+        error?.errorCode == 'insufficient_flowers' ||
         error?.errorCode == 'item_unavailable') {
       _loadWallet();
       _loadItems();
     }
   }
 
-  Future<void> _openBuyFlowers() async {
-    await Navigator.pushNamed(context, '/buy-flowers');
+  Future<void> _openBuyCoins() async {
+    await Navigator.pushNamed(context, '/buy-coins');
     if (!mounted) return;
     _loadWallet();
   }
@@ -1770,9 +1830,11 @@ class _GiftSheetState extends State<_GiftSheet> {
     final r = widget.recipient;
     final name = widget.block == null ? r.username : '${r.username} (you)';
     final wallet = _wallet;
-    final cheapest = _items.fold<int>(
-        1 << 30, (m, i) => i.flowerCost < m ? i.flowerCost : m);
-    final lowOnFlowers = wallet != null && _flowersShown < cheapest * _multiplier;
+    final selected = _selected;
+    final coinsToPay = selected == null ? 0 : _coinsToPay(selected);
+    final sendLabel = selected == null
+        ? 'Select a gift'
+        : (coinsToPay > 0 ? 'Send · $coinsToPay coins' : 'Send · from your gifts');
 
     return Container(
         padding: EdgeInsets.fromLTRB(
@@ -1819,8 +1881,8 @@ class _GiftSheetState extends State<_GiftSheet> {
                 if (_loadingWallet)
                   const TypingDots(color: AppColors.primaryPink)
                 else if (wallet != null)
-                  _balanceChip(Icons.local_florist_rounded,
-                      AppColors.primaryPink, '$_flowersShown'),
+                  _balanceChip(Icons.monetization_on_rounded, AppColors.gold,
+                      '${wallet.coins}'),
               ],
             ),
             const SizedBox(height: 14),
@@ -1844,20 +1906,65 @@ class _GiftSheetState extends State<_GiftSheet> {
                   style: const TextStyle(
                       color: AppColors.primaryPink, fontSize: 13)),
             ],
-            if (lowOnFlowers)
-              TextButton(
-                onPressed: _openBuyFlowers,
-                child: const Text('Get Flowers',
-                    style: TextStyle(
-                        color: AppColors.primaryPink,
-                        fontWeight: FontWeight.bold)),
-              )
-            else
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('Tap a gift to send it right away.',
-                    style: TextStyle(color: AppColors.softGrey, fontSize: 12)),
-              ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                SizedBox(
+                  height: 52,
+                  child: OutlinedButton.icon(
+                    onPressed: _openBuyCoins,
+                    icon: const Icon(Icons.monetization_on_rounded,
+                        color: AppColors.gold, size: 20),
+                    label: const Text('Buy coins',
+                        style: TextStyle(
+                            color: AppColors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold)),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                          color: AppColors.softGrey.withOpacity(0.4)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(26)),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SizedBox(
+                    height: 52,
+                    child: ElevatedButton.icon(
+                      // Without a chosen gift the button is dimmed and does nothing.
+                      onPressed: (selected == null && widget.block == null) || _sending
+                          ? null
+                          : _pressSend,
+                      icon: _sending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: AppColors.white))
+                          : const Icon(Icons.send_rounded, size: 18),
+                      label: Text(sendLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.bold)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryPink,
+                        foregroundColor: AppColors.white,
+                        disabledBackgroundColor:
+                            AppColors.primaryPink.withOpacity(0.35),
+                        disabledForegroundColor:
+                            AppColors.white.withOpacity(0.6),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(26)),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
     );
@@ -1881,22 +1988,26 @@ class _GiftSheetState extends State<_GiftSheet> {
 
   Widget _giftTile(GiftItemModel item) {
     final flashing = _lastSentCode == item.code;
+    final chosen = _selectedCode == item.code;
+    final owned = _ownedOf(item);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => _tapGift(item),
+      onTap: () => _selectGift(item),
       child: AnimatedScale(
         scale: flashing ? 1.08 : 1.0,
         duration: const Duration(milliseconds: 120),
         child: Container(
           padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
           decoration: BoxDecoration(
-            color: AppColors.darkBackground,
+            color: chosen
+                ? AppColors.primaryPink.withOpacity(0.12)
+                : AppColors.darkBackground,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: flashing
+              color: chosen || flashing
                   ? AppColors.primaryPink
                   : AppColors.softGrey.withOpacity(0.25),
-              width: flashing ? 2 : 1,
+              width: chosen || flashing ? 2 : 1,
             ),
           ),
           child: Column(
@@ -1910,9 +2021,43 @@ class _GiftSheetState extends State<_GiftSheet> {
                   children: [
                     Image.asset(giftAssetFor(item.code),
                         width: 52, height: 52, fit: BoxFit.contain),
-                    if (flashing)
+                    if (owned > 0)
                       Positioned(
                         top: -4,
+                        left: -2,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: AppColors.darkSurface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: AppColors.softGrey.withOpacity(0.5)),
+                          ),
+                          child: Text('x$owned',
+                              style: const TextStyle(
+                                  color: AppColors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800)),
+                        ),
+                      ),
+                    if (chosen)
+                      Positioned(
+                        top: -6,
+                        right: -4,
+                        child: Container(
+                          width: 18,
+                          height: 18,
+                          decoration: const BoxDecoration(
+                              color: AppColors.primaryPink,
+                              shape: BoxShape.circle),
+                          child: const Icon(Icons.check_rounded,
+                              color: AppColors.white, size: 13),
+                        ),
+                      ),
+                    if (flashing)
+                      Positioned(
+                        bottom: -4,
                         right: -2,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -1942,19 +2087,12 @@ class _GiftSheetState extends State<_GiftSheet> {
                     fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 2),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.local_florist_rounded,
-                      color: AppColors.primaryPink, size: 12),
-                  const SizedBox(width: 2),
-                  Text('${item.flowerCost}',
-                      style: const TextStyle(
-                          color: AppColors.gold,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold)),
-                ],
-              ),
+              Text('${item.coinCost} coins',
+                  maxLines: 1,
+                  style: const TextStyle(
+                      color: AppColors.gold,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold)),
             ],
           ),
         ),

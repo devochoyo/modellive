@@ -451,6 +451,14 @@ class VideoSdkService {
     if (!_isCameraOn) {
       throw Exception('Turn the camera on first.');
     }
+    // First choice: flip the live camera picture itself. It needs no camera
+    // list and does not restart the video, so it works where the list calls
+    // of some VideoSDK versions fail.
+    try {
+      return await _flipVideoTrack(room);
+    } catch (e) {
+      Diagnostics.log('CAMERA', 'direct flip not possible ($e), using the list');
+    }
     try {
       final cameras = await _listCameras(room);
       if (cameras.length == 1) {

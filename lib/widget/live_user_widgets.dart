@@ -283,6 +283,44 @@ class _LiveUserSheetState extends State<_LiveUserSheet> {
   }
 }
 
+// Host: long-press on a guest's video. Asks whether this guest takes the big
+// picture ([featured] false) or gives it back ([featured] true). Returns true
+// when the host confirmed.
+Future<bool> showFullScreenChoice(
+  BuildContext context, {
+  required String name,
+  required bool featured,
+}) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      backgroundColor: AppColors.darkSurface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: Text(featured ? 'Remove from full screen' : 'Give full screen',
+          style: const TextStyle(
+              color: AppColors.white, fontWeight: FontWeight.bold)),
+      content: Text(
+          featured
+              ? 'Everyone goes back to their usual place, with you in the big picture.'
+              : '$name takes the big picture and you take their place.',
+          style: const TextStyle(color: AppColors.softGrey, height: 1.4)),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel',
+                style: TextStyle(color: AppColors.softGrey))),
+        TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(featured ? 'Remove' : 'Give',
+                style: const TextStyle(
+                    color: AppColors.primaryPink,
+                    fontWeight: FontWeight.bold))),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 // Host only: the people watching right now.
 Future<void> showViewersSheet(
   BuildContext context, {
@@ -377,6 +415,14 @@ class _ViewersSheetState extends State<_ViewersSheet> {
                         color: AppColors.softGrey),
                   ),
                 ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Press and hold a person for more options',
+                    style: TextStyle(color: AppColors.softGrey, fontSize: 12)),
               ),
             ),
             Expanded(child: _buildList()),
@@ -493,10 +539,125 @@ class _ViewersSheetState extends State<_ViewersSheet> {
                   color: AppColors.white, fontWeight: FontWeight.w600)),
           onTap: () => showLiveUserSheet(context,
               user: user, myId: widget.myId, inviteStreamId: widget.streamId),
+          onLongPress: () => showPersonOptions(
+            context,
+            streamId: widget.streamId,
+            userId: user.id,
+            name: name,
+            onBlocked: () {
+              if (!mounted) return;
+              setState(() => _viewers?.removeWhere((v) => v.user.id == user.id));
+            },
+          ),
         );
       },
     );
   }
+}
+
+// Host: long-press on a person (a row of the viewers list or a guest) ->
+// Report (a written report to the admin) or "Block from my lives" (they are
+// removed from this live now and the two of them never see each other again).
+Future<void> showPersonOptions(
+  BuildContext context, {
+  required int streamId,
+  required int userId,
+  required String name,
+  VoidCallback? onBlocked,
+}) async {
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: AppColors.darkSurface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+    ),
+    builder: (sheetContext) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 14, 8, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 5,
+              decoration: BoxDecoration(
+                color: AppColors.softGrey.withOpacity(0.4),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: AppColors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            ListTile(
+              leading: const Icon(Icons.flag_outlined, color: AppColors.gold),
+              title: const Text('Report',
+                  style: TextStyle(
+                      color: AppColors.white, fontWeight: FontWeight.w600)),
+              onTap: () => Navigator.of(sheetContext).pop('report'),
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.block_rounded, color: AppColors.deepPink),
+              title: const Text('Block from my lives',
+                  style: TextStyle(
+                      color: AppColors.deepPink, fontWeight: FontWeight.w600)),
+              onTap: () => Navigator.of(sheetContext).pop('block'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  if (choice == 'report') {
+    await showReportLiveDialog(context,
+        streamId: streamId, reportedUserId: userId, reportedName: name);
+    return;
+  }
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      backgroundColor: AppColors.darkSurface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: Text('Block $name?',
+          style: const TextStyle(
+              color: AppColors.white, fontWeight: FontWeight.bold)),
+      content: Text(
+          'They are removed from your live now. You and $name will never see each other again: lives, profiles and messages.',
+          style: const TextStyle(color: AppColors.softGrey, height: 1.4)),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel',
+                style: TextStyle(color: AppColors.softGrey))),
+        TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Block',
+                style: TextStyle(
+                    color: AppColors.deepPink, fontWeight: FontWeight.bold))),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  String message = '$name is blocked.';
+  try {
+    await LiveStreamService.blockPerson(streamId: streamId, userId: userId);
+    onBlocked?.call();
+  } catch (e) {
+    message = e is ApiException
+        ? e.message
+        : 'Could not block $name. Please try again.';
+  }
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
 }
 
 // Host: opened when the host taps a guest's video tile. Everything the host
@@ -509,6 +670,7 @@ Future<void> showGuestActionsSheet(
   required VoidCallback onToggleMute,
   required VoidCallback onRemove,
   required VoidCallback onViewProfile,
+  VoidCallback? onReportOrBlock,
 }) {
   final name = guest.username;
   Widget action(
@@ -571,6 +733,11 @@ Future<void> showGuestActionsSheet(
                 icon: Icons.person_rounded,
                 label: 'View profile',
                 onTap: onViewProfile),
+            if (onReportOrBlock != null)
+              action(
+                  icon: Icons.flag_outlined,
+                  label: 'Report or block',
+                  onTap: onReportOrBlock),
             action(
                 icon: Icons.logout_rounded,
                 label: 'Remove from stage',
@@ -697,15 +864,21 @@ class RejoinLiveCard extends StatelessWidget {
 
 // A pop-up with a reason, a description and "Submit report". After sending it
 // turns into a green check with "Report sent" and closes by itself.
+//
+// The host can also report one person of the live: pass [reportedUserId] (and
+// [reportedName] for the title); the report then names that person.
 Future<void> showReportLiveDialog(BuildContext context,
-    {required int streamId}) {
+    {required int streamId, int? reportedUserId, String? reportedName}) {
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close',
     barrierColor: Colors.black54,
     transitionDuration: const Duration(milliseconds: 300),
-    pageBuilder: (_, __, ___) => _ReportLiveDialog(streamId: streamId),
+    pageBuilder: (_, __, ___) => _ReportLiveDialog(
+        streamId: streamId,
+        reportedUserId: reportedUserId,
+        reportedName: reportedName),
     transitionBuilder: (_, animation, __, child) {
       final curved =
           CurvedAnimation(parent: animation, curve: Curves.easeOutBack);
@@ -721,7 +894,10 @@ Future<void> showReportLiveDialog(BuildContext context,
 
 class _ReportLiveDialog extends StatefulWidget {
   final int streamId;
-  const _ReportLiveDialog({required this.streamId});
+  final int? reportedUserId;
+  final String? reportedName;
+  const _ReportLiveDialog(
+      {required this.streamId, this.reportedUserId, this.reportedName});
 
   @override
   State<_ReportLiveDialog> createState() => _ReportLiveDialogState();
@@ -766,8 +942,16 @@ class _ReportLiveDialogState extends State<_ReportLiveDialog>
       _error = null;
     });
     try {
-      await LiveStreamService.reportLiveStream(
-          streamId: widget.streamId, reason: _reason, details: text);
+      if (widget.reportedUserId != null) {
+        await LiveStreamService.reportPerson(
+            streamId: widget.streamId,
+            userId: widget.reportedUserId!,
+            reason: _reason,
+            details: text);
+      } else {
+        await LiveStreamService.reportLiveStream(
+            streamId: widget.streamId, reason: _reason, details: text);
+      }
       if (!mounted) return;
       setState(() {
         _sending = false;
@@ -825,10 +1009,13 @@ class _ReportLiveDialogState extends State<_ReportLiveDialog>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
-          children: const [
-            Icon(Icons.flag_outlined, color: AppColors.gold, size: 24),
-            SizedBox(width: 10),
-            Text('Report this live',
+          children: [
+            const Icon(Icons.flag_outlined, color: AppColors.gold, size: 24),
+            const SizedBox(width: 10),
+            Text(
+                widget.reportedName == null
+                    ? 'Report this live'
+                    : 'Report ${widget.reportedName}',
                 style: TextStyle(
                     color: AppColors.white,
                     fontSize: 20,

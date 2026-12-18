@@ -6,7 +6,7 @@ class GiftModel {
   final int recipientId;
   final int quantity; // how many items
   final String item; // "flower", "golden_crown", ...
-  final int flowersSpent; // flowers this gift cost
+  final int coinsValue; // what this gift is worth in coins
   final int diamondsEarned; // diamonds the recipient earned from this gift
   final DateTime createdAt;
 
@@ -17,7 +17,7 @@ class GiftModel {
     required this.recipientId,
     required this.quantity,
     this.item = 'flower',
-    this.flowersSpent = 0,
+    this.coinsValue = 0,
     required this.diamondsEarned,
     required this.createdAt,
   });
@@ -30,7 +30,7 @@ class GiftModel {
       recipientId: json['recipient_id'],
       quantity: json['quantity'],
       item: (json['item'] ?? 'flower').toString(),
-      flowersSpent: (json['flowers_spent'] as num?)?.toInt() ?? 0,
+      coinsValue: (json['coins_value'] as num?)?.toInt() ?? 0,
       diamondsEarned: json['diamonds_earned'],
       createdAt: DateTime.parse(json['created_at']),
     );
@@ -44,7 +44,7 @@ class GiftModel {
       'recipient_id': recipientId,
       'quantity': quantity,
       'item': item,
-      'flowers_spent': flowersSpent,
+      'coins_value': coinsValue,
       'diamonds_earned': diamondsEarned,
       'created_at': createdAt.toUtc().toIso8601String(),
     };

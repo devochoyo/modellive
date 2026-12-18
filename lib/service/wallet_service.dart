@@ -33,8 +33,22 @@ class WalletService {
     return transactions;
   }
 
-  // Current conversion settings. Keys: coins_per_flower, flowers_per_diamond,
-  // diamonds_per_flower, usd_per_diamond (a string like "0.20"), max_participants.
+  // Turns diamonds into coins at the admin's rate. Returns the new wallet and
+  // how many coins were added.
+  static Future<({WalletModel wallet, int coinsReceived})> convertDiamonds(
+      int diamonds) async {
+    final response = await ApiService.post('/purchases/coins/from-diamonds',
+        body: {'diamonds': diamonds});
+    final data = response['data'] as Map<String, dynamic>;
+    return (
+      wallet: WalletModel.fromJson(Map<String, dynamic>.from(data['wallet'])),
+      coinsReceived: (data['coins_received'] as num).toInt(),
+    );
+  }
+
+  // Current conversion settings. Keys: coins_per_diamond_earned,
+  // diamond_to_coins (coins one diamond buys), usd_per_diamond (a string like
+  // "0.20"), max_participants.
   static Future<Map<String, dynamic>> getWalletRates() async {
     final response = await ApiService.get('/wallet/rates');
     return response['data'];

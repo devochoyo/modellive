@@ -3,21 +3,36 @@ class WalletModel {
   final int coins;
   final int flowers;
   final int diamonds;
-  final int flowersTowardNextDiamond; // received flowers not yet making a diamond
+  final int coinsTowardNextDiamond; // coins of received gifts not yet making a diamond
+  // The gifts the user owns by code ({"flower": 3, "golden_crown": 1}). The
+  // flower count is the same number as [flowers].
+  final Map<String, int> gifts;
 
   WalletModel({
     required this.coins,
     required this.flowers,
     required this.diamonds,
-    required this.flowersTowardNextDiamond,
+    required this.coinsTowardNextDiamond,
+    this.gifts = const {},
   });
 
+  // How many gifts of all kinds the user owns.
+  int get giftCount => gifts.values.fold(0, (sum, n) => sum + n);
+
   factory WalletModel.fromJson(Map<String, dynamic> json) {
+    final gifts = <String, int>{};
+    final raw = json['gifts'];
+    if (raw is Map) {
+      raw.forEach((key, value) {
+        if (value is num) gifts[key.toString()] = value.toInt();
+      });
+    }
     return WalletModel(
       coins: json['coins'],
       flowers: json['flowers'],
       diamonds: json['diamonds'],
-      flowersTowardNextDiamond: json['flowers_toward_next_diamond'],
+      coinsTowardNextDiamond: (json['coins_toward_next_diamond'] as num?)?.toInt() ?? 0,
+      gifts: gifts,
     );
   }
 
@@ -26,7 +41,8 @@ class WalletModel {
       'coins': coins,
       'flowers': flowers,
       'diamonds': diamonds,
-      'flowers_toward_next_diamond': flowersTowardNextDiamond,
+      'coins_toward_next_diamond': coinsTowardNextDiamond,
+      'gifts': gifts,
     };
   }
 }

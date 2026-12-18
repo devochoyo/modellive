@@ -53,28 +53,6 @@ class PurchaseService {
     return purchases;
   }
 
-  // [payWith] is "coins" or "diamonds". The backend works out the cost.
-  // Returns { flowers_bought, cost, paid_with, wallet }. A 402 error
-  // (insufficient_coins / insufficient_diamonds) throws an ApiException.
-  static Future<Map<String, dynamic>> purchaseFlowers({
-    required int quantity,
-    String payWith = 'coins',
-  }) async {
-    if (quantity < 1 || quantity > 10000) {
-      throw ApiException('Quantity must be between 1 and 10000.',
-          statusCode: 400);
-    }
-    if (payWith != 'coins' && payWith != 'diamonds') {
-      throw ApiException('Pay with coins or diamonds.', statusCode: 400);
-    }
-
-    final response = await ApiService.post('/purchases/flowers', body: {
-      'quantity': quantity,
-      'pay_with': payWith,
-    });
-    return response['data'];
-  }
-
   // =====================================================================
   // Google Play Billing
   // =====================================================================

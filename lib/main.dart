@@ -11,7 +11,7 @@ import 'screens/auth/reset_password_screen.dart';
 import 'screens/auth/suspended_screen.dart';
 import 'screens/user/balance_screen.dart';
 import 'screens/user/buy_coins_screen.dart';
-import 'screens/user/buy_flowers_screen.dart';
+import 'screens/user/buy_gifts_screen.dart';
 import 'screens/user/create_post_screen.dart';
 import 'screens/user/edit_profile_screen.dart';
 import 'screens/user/follow_list_screen.dart';
@@ -36,6 +36,7 @@ import 'model/post_model.dart';
 import 'model/user_model.dart';
 import 'service/account_gate.dart';
 import 'service/api_service.dart';
+import 'service/app_config_service.dart';
 import 'service/diagnostics_service.dart';
 
 void main() async {
@@ -48,6 +49,9 @@ void main() async {
   runApp(ModelLiveApp(startRoute: startRoute));
   // If the last run crashed, print the report and show it on screen.
   Diagnostics.checkPreviousRun();
+  // The admin's settings and the "New version available" prompt.
+  AppConfigService.refresh();
+  UpdatePrompt.start();
 }
 
 // Under 18 -> "not eligible" page. Suspended -> suspension page.
@@ -208,8 +212,8 @@ class ModelLiveApp extends StatelessWidget {
           page = IndividualChatScreen(user: chatArg as UserModel);
         }
         break;
-      case '/buy-flowers':
-        page = const BuyFlowersScreen();
+      case '/buy-gifts':
+        page = const BuyGiftsScreen();
         break;
       case '/withdrawal-history':
         page = const WithdrawalHistoryScreen();

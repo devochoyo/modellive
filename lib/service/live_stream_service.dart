@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../model/comment_model.dart';
@@ -13,6 +14,18 @@ import 'api_service.dart';
 import 'diagnostics_service.dart';
 
 class LiveStreamService {
+  // The guest the host moved into the big picture (null: the host is in it).
+  // Read by the video grid; updated by the stream details, the join response
+  // and the "stream:participants" event.
+  static final ValueNotifier<int?> featuredUserId = ValueNotifier<int?>(null);
+
+  static int? _featuredFrom(dynamic data) {
+    if (data is Map && data['featured_user_id'] is num) {
+      return (data['featured_user_id'] as num).toInt();
+    }
+    return null;
+  }
+
   // =====================================================================
   // REST
   // =====================================================================
@@ -59,6 +72,7 @@ class LiveStreamService {
     // The README does not say whether the stream is inside "stream" or
     // directly in "data", so both are handled.
     final stream = Map<String, dynamic>.from(data['stream'] ?? data);
+    featuredUserId.value = _featuredFrom(data);
     if (data['participants'] != null) {
       stream['participants'] = data['participants'];
     }
@@ -113,6 +127,35 @@ class LiveStreamService {
   }) async {
     await ApiService.post('/live/streams/$streamId/report',
         body: {'reason': reason, 'details': details});
+  }
+
+  // Host: reports a person in this live (a guest or a viewer) to the admin.
+  static Future<void> reportPerson({
+    required int streamId,
+    required int userId,
+    required String reason,
+    required String details,
+  }) async {
+    await ApiService.post('/live/streams/$streamId/report-user',
+        body: {'user_id': userId, 'reason': reason, 'details': details});
+  }
+
+  // Host: blocks a person. They are removed from this live now and the two
+  // of them never see each other again (lives, profiles, messages).
+  static Future<void> blockPerson({
+    required int streamId,
+    required int userId,
+  }) async {
+    await ApiService.post('/live/streams/$streamId/block/$userId');
+  }
+
+  // Host: puts a guest in the big picture ([userId]) or takes them out (null).
+  static Future<void> setFeatured({
+    required int streamId,
+    required int? userId,
+  }) async {
+    await ApiService.put('/live/streams/$streamId/featured',
+        body: {'user_id': userId});
   }
 
   // Host: the text box on the video. Send [text] (empty removes it) and/or
@@ -196,6 +239,7 @@ class LiveStreamService {
   // Check the returned model's "role" ("host", "guest" or "viewer").
   static Future<LiveStreamModel> joinLiveStream({required int streamId}) async {
     final response = await ApiService.post('/live/streams/$streamId/join');
+    featuredUserId.value = _featuredFrom(response['data']);
     return LiveStreamModel.fromJoinResponse(response['data']);
   }
 
@@ -422,6 +466,7 @@ class LiveStreamService {
   static void onParticipants(
       void Function(List<ParticipantModel> participants) callback) {
     _listen('stream:participants', (data) {
+      featuredUserId.value = _featuredFrom(data);
       List<ParticipantModel> participants = [];
       for (var item in data['participants']) {
         participants.add(ParticipantModel.fromJson(item));
@@ -495,6 +540,11 @@ class LiveStreamService {
             : UserModel.fromJson(Map<String, dynamic>.from(data['user'])),
       );
     });
+  }
+
+  // The host blocked you: leave this live now.
+  static void onBlocked(void Function() callback) {
+    _listen('stream:blocked', (data) => callback());
   }
 
   // Guest: you were removed from the stage. Stop publishing video.

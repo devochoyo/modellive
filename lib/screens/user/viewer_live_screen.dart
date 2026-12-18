@@ -9,6 +9,7 @@ import '../../model/participant_model.dart';
 import '../../model/user_model.dart';
 import '../../service/sound_service.dart';
 import '../../service/api_service.dart';
+import '../../service/gift_service.dart';
 import '../../service/diagnostics_service.dart';
 import '../../service/follow_service.dart';
 import '../../service/live_stream_service.dart';
@@ -271,6 +272,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // the room, so nothing here waits for the network.
   void _onServerEnded(int streamId) {
     if (_activeStreamId != streamId) return; // already handled
+    LiveStreamService.featuredUserId.value = null;
     _activeStreamId = null;
     _generation++; // old socket callbacks are ignored from now on
     LiveStreamService.removeAllListeners();
@@ -278,6 +280,18 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     unawaited(Diagnostics.endSession('live ended by the server'));
     if (!mounted) return;
     _snack('This live stream has ended.');
+
+    // A guest who earned diamonds is taken to the wallet to see them.
+    if (_role == 'guest') {
+      unawaited(_earnedIn(streamId).then((earned) {
+        if (earned <= 0) return;
+        ApiService.navigatorKey.currentState?.pushNamed('/balance',
+            arguments: <String, dynamic>{
+              'earnedDiamonds': earned,
+              'asHost': false,
+            });
+      }));
+    }
 
     final at = _streams.indexWhere((s) => s.id == streamId);
     setState(() {
@@ -477,11 +491,49 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     ];
   }
 
+  // Diamonds this person earned from gifts in that live (0 for most viewers).
+  Future<int> _earnedIn(int? streamId) async {
+    if (streamId == null) return 0;
+    try {
+      return await GiftService.getMyEarnings(streamId)
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // A guest who earned diamonds is taken to the wallet with the
+  // "Congratulations" dialog. Nothing earned: nothing changes.
+  void _showEarnings(int earned) {
+    Navigator.of(context).pushNamed('/balance', arguments: <String, dynamic>{
+      'earnedDiamonds': earned,
+      'asHost': false,
+    });
+  }
+
+  // The close button: leave, and show the earnings if there are any.
+  bool _closing = false;
+  Future<void> _closeScreen() async {
+    if (_closing) return;
+    _closing = true;
+    final earned = _role == 'guest' ? await _earnedIn(_activeStreamId) : 0;
+    if (!mounted) return;
+    Navigator.pop(context);
+    if (earned > 0) {
+      ApiService.navigatorKey.currentState?.pushNamed('/balance',
+          arguments: <String, dynamic>{
+            'earnedDiamonds': earned,
+            'asHost': false,
+          });
+    }
+  }
+
   // Leaves the stream properly: socket room, backend, VideoSDK room.
   Future<void> _leaveCurrent() async {
     _generation++;
     final id = _activeStreamId;
     _activeStreamId = null;
+    LiveStreamService.featuredUserId.value = null;
     if (id == null) return;
 
     LiveStreamService.removeAllListeners();
@@ -520,10 +572,13 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // Leaves the current stream, removes it from the list and shows the next
   // one (or closes the screen when nothing is left).
   void _dropCurrentStream(String message) {
+    final endedId = _activeStreamId;
     _lock = _lock.then((_) async {
+      final earned = await _earnedIn(endedId);
       await _leaveCurrent();
       if (!mounted) return;
       _snack(message);
+      if (earned > 0) _showEarnings(earned);
       setState(() => _streams.removeAt(_index));
       if (_streams.isEmpty) {
         if (widget.embedded) {
@@ -591,6 +646,12 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     LiveStreamService.onOverlay((overlay) {
       if (!_isCurrent(generation)) return;
       setState(() => _overlay = overlay);
+    });
+
+    // The host blocked me: this live is closed for me.
+    LiveStreamService.onBlocked(() {
+      if (!_isCurrent(generation)) return;
+      _dropCurrentStream('You can no longer watch this live.');
     });
 
     LiveStreamService.onStreamEnded(() {
@@ -1244,8 +1305,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
                 Positioned(
                   top: 8,
                   right: 12,
-                  child: _roundIconButton(
-                      Icons.close_rounded, () => Navigator.pop(context)),
+                  child: _roundIconButton(Icons.close_rounded, _closeScreen),
                 ),
             ],
           ),
@@ -1417,7 +1477,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
         ),
         if (!widget.embedded) ...[
           const SizedBox(width: 8),
-          _roundIconButton(Icons.close_rounded, () => Navigator.pop(context)),
+          _roundIconButton(Icons.close_rounded, _closeScreen),
         ],
       ],
     );
