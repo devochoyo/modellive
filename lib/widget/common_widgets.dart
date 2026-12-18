@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
@@ -1404,6 +1405,10 @@ class FlowerEvent {
   }
 }
 
+const List<Shadow> _giftTextShadow = [
+  Shadow(color: Color(0xA6000000), blurRadius: 3, offset: Offset(0, 1)),
+];
+
 // Floats a flower card upward, then calls [onDone].
 class FlowerFloat extends StatefulWidget {
   final FlowerEvent event;
@@ -1456,18 +1461,18 @@ class _FlowerFloatState extends State<FlowerFloat>
           ),
         );
       },
-      child: Container(
+      // Light see-through glass, so a pile of gifts never hides the faces
+      // of the people on the live.
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(32),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+          child: Container(
         padding: const EdgeInsets.fromLTRB(6, 6, 14, 6),
         decoration: BoxDecoration(
-          color: AppColors.darkSurface.withOpacity(0.9),
+          color: AppColors.darkBackground.withOpacity(0.24),
           borderRadius: BorderRadius.circular(32),
-          border: Border.all(color: AppColors.primaryPink, width: 1.5),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.primaryPink.withOpacity(0.4),
-              blurRadius: 16,
-            ),
-          ],
+          border: Border.all(color: AppColors.white.withOpacity(0.26)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1487,14 +1492,17 @@ class _FlowerFloatState extends State<FlowerFloat>
                     style: const TextStyle(
                         color: AppColors.white,
                         fontSize: 12,
-                        fontWeight: FontWeight.bold),
+                        fontWeight: FontWeight.bold,
+                        shadows: _giftTextShadow),
                   ),
                   Text(
                     'to ${e.recipientName}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        color: AppColors.softPink, fontSize: 11),
+                        color: AppColors.softPink,
+                        fontSize: 11,
+                        shadows: _giftTextShadow),
                   ),
                 ],
               ),
@@ -1508,9 +1516,12 @@ class _FlowerFloatState extends State<FlowerFloat>
                 color: AppColors.gold,
                 fontSize: 20,
                 fontWeight: FontWeight.w900,
+                shadows: _giftTextShadow,
               ),
             ),
           ],
+        ),
+          ),
         ),
       ),
     );
