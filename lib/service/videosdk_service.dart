@@ -43,6 +43,30 @@ class VideoSdkService {
       onStreamChanged;
   static void Function(String message)? onError;
 
+  // Another person on stage wants this microphone off ("mute") or asks for
+  // it to be turned on ("ask"). [senderName] is that person's user id.
+  static void Function(String senderName, String action)? onMicRequest;
+  static bool _camOffByUser = false;
+  static bool _micOffByUser = false;
+
+  static Future<void> sendMicRequest(int toUserId, String action) async {
+    final dynamic room = _checkCanPublish();
+    await room.pubSub.publish('MIC', '$action:$toUserId');
+  }
+
+  static Future<void> _listenMic(Room room, String? myName) async {
+    try {
+      await (room as dynamic).pubSub.subscribe('MIC', (dynamic m) {
+        final parts = '${m.message}'.split(':');
+        if (parts.length == 2 && parts[1] == myName && canPublish) {
+          onMicRequest?.call('${m.senderName}', parts[0]);
+        }
+      });
+    } catch (e) {
+      Diagnostics.log('VIDEO', 'mic requests unavailable: $e');
+    }
+  }
+
   // ---------- State the screen can read ----------
 
   static Room? get room => _room;
@@ -189,6 +213,9 @@ class VideoSdkService {
 
     _room = room;
     _listenToRoom(room);
+    _camOffByUser = false;
+    _micOffByUser = false;
+    room.on(Events.roomJoined, ([dynamic _]) => _listenMic(room, displayName));
 
     try {
       // If the app dies inside room.join(), the LAST line in the crash report
@@ -347,6 +374,7 @@ class VideoSdkService {
       rethrow;
     }
     Diagnostics.log('CAMERA', 'enableCam() returned');
+    _camOffByUser = false;
     _isCameraOn = true;
   }
 
@@ -355,7 +383,7 @@ class VideoSdkService {
   static Future<void> recoverAfterResume() async {
     final room = _room;
     if (room == null || !canPublish) return;
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0; !_camOffByUser && attempt < 2; attempt++) {
       try {
         await room.disableCam();
       } catch (_) {}
@@ -369,7 +397,7 @@ class VideoSdkService {
         await Future<void>.delayed(const Duration(milliseconds: 800));
       }
     }
-    if (!_micLocked) {
+    if (!_micLocked && !_micOffByUser) {
       try {
         await room.unmuteMic();
         _isMicOn = true;
@@ -401,7 +429,11 @@ class VideoSdkService {
 
   // Last resort that needs no camera list: ask the live camera picture
   // itself to flip (flutter_webrtc: MediaStreamTrack.switchCamera()).
+  // Every reason the last flip failed, shown on screen for debugging.
+  static final List<String> _flipErrors = [];
+
   static Future<bool> _flipVideoTrack(Room room) async {
+    _flipErrors.add('streams: ${room.localParticipant.streams.values.map((s) => s.kind).toList()}');
     for (final st in room.localParticipant.streams.values) {
       final dynamic stream = st;
       try {
@@ -412,7 +444,8 @@ class VideoSdkService {
         onParticipantsChanged?.call();
         Diagnostics.log('CAMERA', 'flipped with track.switchCamera()');
         return _frontCamera;
-      } catch (e) {
+      } catch (e, st) {
+        _flipErrors.add('track.switchCamera: ${e.runtimeType}: $e\n${st.toString().split('\n').take(4).join('\n')}');
         Diagnostics.log('CAMERA', 'track.switchCamera failed: $e');
       }
     }
@@ -447,6 +480,7 @@ class VideoSdkService {
   // Switches between the front and the back camera. Returns true when the
   // front camera is now in use. Throws a readable message when it cannot.
   static Future<bool> switchCamera() async {
+    _flipErrors.clear();
     final room = _checkCanPublish();
     if (!_isCameraOn) {
       throw Exception('Turn the camera on first.');
@@ -457,10 +491,12 @@ class VideoSdkService {
     try {
       return await _flipVideoTrack(room);
     } catch (e) {
+      _flipErrors.add('direct flip: $e');
       Diagnostics.log('CAMERA', 'direct flip not possible ($e), using the list');
     }
     try {
       final cameras = await _listCameras(room);
+      _flipErrors.add('cameras found: ${cameras.length} ${cameras.map(_cameraLabel).toList()}');
       if (cameras.length == 1) {
         throw Exception('This phone has only one camera.');
       }
@@ -497,6 +533,7 @@ class VideoSdkService {
         await (room as dynamic).changeCam(target);
       } catch (e) {
         // changeCam refused: flip the live picture directly instead.
+        _flipErrors.add('changeCam: ${e.runtimeType}: $e');
         Diagnostics.log('CAMERA', 'changeCam failed ($e), trying the track');
         return await _flipVideoTrack(room);
       }
@@ -514,11 +551,8 @@ class VideoSdkService {
       return _frontCamera;
     } catch (e, st) {
       Diagnostics.log('CAMERA', 'switchCamera FAILED: $e\n$st');
-      final text = e.toString();
-      if (text.contains('only one camera')) {
-        throw Exception('This phone has only one camera.');
-      }
-      throw Exception('Could not switch the camera. Please try again.');
+      _flipErrors.add('final: ${e.runtimeType}: $e\n${st.toString().split('\n').take(4).join('\n')}');
+      throw Exception('Could not switch the camera.\n\n${_flipErrors.join('\n\n')}');
     }
   }
 
@@ -550,6 +584,7 @@ class VideoSdkService {
     final room = _checkInRoom();
     await room.disableCam();
     _isCameraOn = false;
+    _camOffByUser = true;
   }
 
   static Future<void> enableMic() async {
@@ -559,12 +594,14 @@ class VideoSdkService {
     }
     await room.unmuteMic();
     _isMicOn = true;
+    _micOffByUser = false;
   }
 
   static Future<void> disableMic() async {
     final room = _checkInRoom();
     await room.muteMic();
     _isMicOn = false;
+    _micOffByUser = true;
   }
 
   // ---------- Private helpers ----------

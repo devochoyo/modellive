@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../model/gift_item_model.dart';
 import '../../model/wallet_model.dart';
@@ -27,6 +28,18 @@ class _BuyGiftsScreenState extends State<BuyGiftsScreen> {
   int _diamondRate = 0; // coins one diamond is worth (admin setting)
   String? _selectedCode;
   int _quantity = 1;
+  @override
+  void dispose() {
+    _quantityText.dispose();
+    super.dispose();
+  }
+
+  final _quantityText = TextEditingController(text: '1');
+
+  void _setQuantity(int value) {
+    setState(() => _quantity = value.clamp(1, 1000).toInt());
+    _quantityText.text = '$_quantity';
+  }
   String _payWith = 'coins'; // or 'diamonds'
 
   bool _isLoading = true;
@@ -274,7 +287,7 @@ class _BuyGiftsScreenState extends State<BuyGiftsScreen> {
                     children: [
                       _roundButton(Icons.remove_rounded, outlined: true,
                           onTap: () {
-                        if (_quantity > 1) setState(() => _quantity--);
+                        _setQuantity(_quantity - 1);
                       }),
                       const SizedBox(width: 12),
                       Expanded(
@@ -285,16 +298,36 @@ class _BuyGiftsScreenState extends State<BuyGiftsScreen> {
                             color: AppColors.darkSurface,
                             borderRadius: BorderRadius.circular(18),
                           ),
-                          child: Text('$_quantity',
-                              style: const TextStyle(
-                                  color: AppColors.white,
-                                  fontSize: 30,
-                                  fontWeight: FontWeight.bold)),
+                          child: TextField(
+                            controller: _quantityText,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(4),
+                            ],
+                            decoration: const InputDecoration(
+                                border: InputBorder.none, filled: false),
+                            style: const TextStyle(
+                                color: AppColors.white,
+                                fontSize: 30,
+                                fontWeight: FontWeight.bold),
+                            onChanged: (v) => setState(() => _quantity =
+                                (int.tryParse(v) ?? 1).clamp(1, 1000).toInt()),
+                            onEditingComplete: () {
+                              _setQuantity(_quantity);
+                              FocusScope.of(context).unfocus();
+                            },
+                            onTapOutside: (_) {
+                              _setQuantity(_quantity);
+                              FocusScope.of(context).unfocus();
+                            },
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
                       _roundButton(Icons.add_rounded, onTap: () {
-                        if (_quantity < 1000) setState(() => _quantity++);
+                        _setQuantity(_quantity + 1);
                       }),
                     ],
                   ),
@@ -337,7 +370,7 @@ class _BuyGiftsScreenState extends State<BuyGiftsScreen> {
             child: PinkButton(
               text: item == null
                   ? 'Select a gift'
-                  : 'Buy $_quantity · ${_cost(item)} $_payWith',
+                  : 'Buy',
               width: double.infinity,
               loading: _isBuying,
               onPressed: item == null ? null : _buy,

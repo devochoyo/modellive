@@ -752,6 +752,105 @@ Future<void> showGuestActionsSheet(
 
 // Floating card that offers to go back to a live stream that is still running
 // (for example after the host left the app without ending it).
+// Full error text, so it can be screenshotted or copied.
+Future<void> showCameraError(BuildContext context, Object error) {
+  final text = error.toString().replaceFirst('Exception: ', '');
+  return showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      backgroundColor: AppColors.darkSurface,
+      title: const Text('Camera flip error',
+          style: TextStyle(color: AppColors.white)),
+      content: SingleChildScrollView(
+        child: SelectableText(text,
+            style: const TextStyle(color: AppColors.white, fontSize: 12)),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+            child: const Text('Copy')),
+        TextButton(
+            onPressed: () => Navigator.of(dialog).pop(),
+            child: const Text('Close')),
+      ],
+    ),
+  );
+}
+
+// The red warning an admin sends to the host after a report.
+Future<void> showLiveWarning(BuildContext context, String? message) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialog) => Dialog(
+      backgroundColor: const Color(0xFF3A0D12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(28),
+        side: const BorderSide(color: Color(0xFFDC2626), width: 3),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.warning_amber_rounded,
+                color: Color(0xFFDC2626), size: 80),
+            const SizedBox(height: 12),
+            const Text('Your live was reported',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: AppColors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Text(
+                message ??
+                    'An admin has sent you a warning. Keep your stream within the rules, or your live may be ended.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFFFECACA), height: 1.4)),
+            const SizedBox(height: 20),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.white,
+                  foregroundColor: const Color(0xFFDC2626)),
+              onPressed: () => Navigator.of(dialog).pop(),
+              child: const Text('I understand'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+// A guest tapped another guest: gift, mute, or ask them to unmute.
+Future<void> showPeerSheet(BuildContext context,
+    {required String name,
+    required VoidCallback onGift,
+    required void Function(String action) onMic}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: AppColors.darkSurface,
+    builder: (sheet) {
+      Widget row(IconData icon, String label, VoidCallback run) => ListTile(
+            leading: Icon(icon, color: AppColors.white),
+            title: Text(label, style: const TextStyle(color: AppColors.white)),
+            onTap: () {
+              Navigator.of(sheet).pop();
+              run();
+            },
+          );
+      return SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          row(Icons.card_giftcard_rounded, 'Send a gift to $name', onGift),
+          row(Icons.mic_off_rounded, 'Mute', () => onMic('mute')),
+          row(Icons.mic_rounded, 'Ask to unmute', () => onMic('ask')),
+        ]),
+      );
+    },
+  );
+}
+
 class RejoinLiveCard extends StatelessWidget {
   final String? title;
   final bool busy;

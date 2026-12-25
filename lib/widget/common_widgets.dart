@@ -570,6 +570,7 @@ class LiveStageGrid extends StatelessWidget {
   // Keeps the tiles clear of the header at the top and of the comments and
   // buttons at the bottom (not used when only one person is on stage).
   final double topInset;
+  final bool hasComments; // false: the frame sits in the middle
   final double bottomInset;
 
   const LiveStageGrid({
@@ -583,6 +584,7 @@ class LiveStageGrid extends StatelessWidget {
     this.onFollow,
     this.followedIds = const {},
     this.topInset = 0,
+    this.hasComments = true,
     this.bottomInset = 0,
   });
 
@@ -683,13 +685,14 @@ class LiveStageGrid extends StatelessWidget {
     }
 
     return Padding(
-      padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+      padding: EdgeInsets.only(
+          top: topInset, bottom: hasComments ? bottomInset : topInset),
       child: LayoutBuilder(builder: (context, c) {
         // One frame, never taller than the free area; it sits a little above
         // the middle so the comments below it have room.
         final frameW = c.maxWidth;
         final frameH = math.min(c.maxHeight, frameW * _frameAspect);
-        final top = (c.maxHeight - frameH) * 0.4;
+        final top = (c.maxHeight - frameH) * (hasComments ? 0.4 : 0.5);
         final layout = layoutRects(order.length,
             AppConfigService.layoutFor(order.length), Size(frameW, frameH));
 

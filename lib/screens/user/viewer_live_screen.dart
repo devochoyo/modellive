@@ -660,6 +660,8 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       if (id != null) _onServerEnded(id);
     });
 
+    VideoSdkService.onMicRequest = _onMicRequest;
+
     // The host muted (or unmuted) my microphone (only guests get this).
     LiveStreamService.onMuted((muted) {
       if (!_isCurrent(generation)) return;
@@ -948,7 +950,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
     try {
       await VideoSdkService.switchCamera();
     } catch (e) {
-      _snack(e.toString().replaceFirst('Exception: ', ''));
+      if (mounted) await showCameraError(context, e);
     } finally {
       _set(() => _switchingCamera = false);
     }
@@ -971,6 +973,65 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       _snack('Could not update follow. Please try again.');
     } finally {
       _set(() => _followBusy = false);
+    }
+  }
+
+  // Only people who are on stage may change or ask about my microphone.
+  Future<void> _onMicRequest(String sender, String action) async {
+    if (!mounted || _role != 'guest') return;
+    final from = _stage.where((p) => '${p.id}' == sender);
+    if (from.isEmpty) return;
+    final name = from.first.username;
+    try {
+      if (action == 'mute') {
+        await VideoSdkService.disableMic();
+        _snack('$name muted your microphone. Tap Mic to turn it on.');
+      } else if (action == 'ask' && !_mutedByHost) {
+        final yes = await showDialog<bool>(
+          context: context,
+          builder: (d) => AlertDialog(
+            title: Text('$name asks you to unmute'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.of(d).pop(false),
+                  child: const Text('Stay muted')),
+              TextButton(
+                  onPressed: () => Navigator.of(d).pop(true),
+                  child: const Text('Unmute')),
+            ],
+          ),
+        );
+        if (yes == true) await VideoSdkService.enableMic();
+      }
+      _set(() {});
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<void> _toggleMine(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    }
+    _set(() {});
+  }
+
+  bool _liked = false;
+
+  // Tapping my own video: like, then tap again to unlike.
+  Future<void> _toggleLike() async {
+    if (!_liked) {
+      await _like();
+      _liked = true;
+      return;
+    }
+    try {
+      await ApiService.delete('/live/streams/${_stream.id}/like');
+      _liked = false;
+    } catch (_) {
+      _snack('Unlike is not supported by the server yet.');
     }
   }
 
@@ -1113,11 +1174,21 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
   // so one tap is enough to send flowers to that guest (or the host).
   void _selectRecipient(ParticipantModel person) {
     if (person.id == _myId) {
-      _explainSelfGift();
+      _toggleLike();
       return;
     }
-    setState(() => _selectedId = person.id);
-    _openFlowerSheet();
+    void gift() {
+      setState(() => _selectedId = person.id);
+      _openFlowerSheet();
+    }
+
+    if (_role == 'guest' && person.role == 'guest') {
+      showPeerSheet(context, name: person.username, onGift: gift,
+          onMic: (action) => _toggleMine(
+              () => VideoSdkService.sendMicRequest(person.id, action)));
+      return;
+    }
+    gift();
   }
 
   void _explainSelfGift() {
@@ -1356,6 +1427,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
             followedIds: _followedIds,
             // Keep the tiles below the header and above the comments.
             topInset: 56,
+            hasComments: _comments.isNotEmpty,
             bottomInset: 164,
           ),
           // Soft shade so the header stays readable on bright video.
@@ -1553,6 +1625,30 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
             label: 'Flip',
             busy: _switchingCamera,
             onTap: _switchCamera,
+          ),
+          const SizedBox(height: 14),
+          LiveActionButton(
+            icon: Icon(
+                VideoSdkService.isCameraOn
+                    ? Icons.videocam_rounded
+                    : Icons.videocam_off_rounded,
+                color: AppColors.white, size: 24),
+            label: 'Camera',
+            onTap: () => _toggleMine(VideoSdkService.isCameraOn
+                ? VideoSdkService.disableCamera
+                : VideoSdkService.enableCamera),
+          ),
+          const SizedBox(height: 14),
+          LiveActionButton(
+            icon: Icon(
+                VideoSdkService.isMicOn
+                    ? Icons.mic_rounded
+                    : Icons.mic_off_rounded,
+                color: AppColors.white, size: 24),
+            label: 'Mic',
+            onTap: () => _toggleMine(VideoSdkService.isMicOn
+                ? VideoSdkService.disableMic
+                : VideoSdkService.enableMic),
           ),
           const SizedBox(height: 14),
         ],

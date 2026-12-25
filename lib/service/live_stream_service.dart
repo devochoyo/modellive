@@ -480,6 +480,11 @@ class LiveStreamService {
     _listen('stream:overlay', (data) => callback(LiveOverlay.fromJson(data)));
   }
 
+  // Server event for the host: { "message": optional text }.
+  static void onWarning(void Function(String? message) callback) {
+    _listen('stream:warning', (data) => callback(data['message']?.toString()));
+  }
+
   static void onStreamEnded(void Function() callback) {
     _listen('stream:ended', (data) => callback());
   }

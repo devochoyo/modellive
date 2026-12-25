@@ -364,6 +364,12 @@ class _HostLiveScreenState extends State<HostLiveScreen>
       setState(() => _overlay = overlay);
     });
 
+    LiveStreamService.onWarning((message) {
+      if (_isCurrent(generation)) showLiveWarning(context, message);
+    });
+
+    VideoSdkService.onMicRequest = _onMicRequest;
+
     LiveStreamService.onLikeCount((count) {
       if (!_isCurrent(generation)) return;
       setState(() => _likeCount = count);
@@ -566,6 +572,15 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     }
   }
 
+  Future<void> _onMicRequest(String sender, String action) async {
+    if (!mounted || !_stage.any((p) => '${p.id}' == sender)) return;
+    if (action == 'mute') {
+      await VideoSdkService.disableMic();
+      _snack('A guest muted your microphone.');
+      _set(() {});
+    }
+  }
+
   // ---------- Camera ----------
 
   Future<void> _switchCamera() async {
@@ -574,7 +589,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     try {
       await VideoSdkService.switchCamera();
     } catch (e) {
-      _snack(e.toString().replaceFirst('Exception: ', ''));
+      if (mounted) await showCameraError(context, e);
     } finally {
       _set(() => _switchingCamera = false);
     }
@@ -627,7 +642,16 @@ class _HostLiveScreenState extends State<HostLiveScreen>
 
   // Tapping a guest's video opens everything the host can do with that guest.
   void _onTapTile(ParticipantModel person) {
-    if (person.id == _myId || person.role != 'guest') return;
+    if (person.id == _myId) {
+      final id = _streamId;
+      if (id != null) {
+        LiveStreamService.likeLiveStream(streamId: id).then((count) {
+          _set(() => _likeCount = count);
+        }).catchError((Object e) => _snack('Could not send your like.'));
+      }
+      return;
+    }
+    if (person.role != 'guest') return;
     showGuestActionsSheet(
       context,
       guest: person,
@@ -1040,6 +1064,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
             onLongPressTile: _onLongPressTile,
             // Keep the tiles below the header and above the comments.
             topInset: 56,
+            hasComments: _comments.isNotEmpty,
             bottomInset: 164,
           ),
           IgnorePointer(
@@ -1197,6 +1222,26 @@ class _HostLiveScreenState extends State<HostLiveScreen>
         const SizedBox(width: 6),
         _pill(Icons.favorite_rounded, AppColors.primaryPink,
             formatCompactCount(_likeCount)),
+        const SizedBox(width: 6),
+        // Camera on / off.
+        GestureDetector(
+          onTap: () async {
+            try {
+              VideoSdkService.isCameraOn
+                  ? await VideoSdkService.disableCamera()
+                  : await VideoSdkService.enableCamera();
+            } catch (e) {
+              _snack('Could not change the camera: $e');
+            }
+            _set(() {});
+          },
+          child: _pill(
+              VideoSdkService.isCameraOn
+                  ? Icons.videocam_rounded
+                  : Icons.videocam_off_rounded,
+              AppColors.white,
+              ''),
+        ),
         const SizedBox(width: 6),
         // Front / back camera.
         GestureDetector(
