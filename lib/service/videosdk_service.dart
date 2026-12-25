@@ -437,7 +437,7 @@ class VideoSdkService {
     for (final st in room.localParticipant.streams.values) {
       final dynamic stream = st;
       try {
-        if ('${stream.kind}' != 'video') continue;
+        if (!'${stream.kind}'.toLowerCase().contains('video')) continue;
         final dynamic track = stream.track;
         await track.switchCamera();
         _frontCamera = !_frontCamera;
