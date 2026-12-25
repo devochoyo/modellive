@@ -386,6 +386,7 @@ class _ViewerLiveScreenState extends State<ViewerLiveScreen>
       _flowers.clear();
       _viewerCount = stream.viewerCount;
       _likeCount = stream.likeCount ?? 0;
+      _liked = false;
       _role = 'viewer';
       _requesting = false;
       _requestPending = false;

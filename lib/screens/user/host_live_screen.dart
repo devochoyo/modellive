@@ -57,6 +57,7 @@ class _HostLiveScreenState extends State<HostLiveScreen>
   bool _fullScreen = false; // the default view is NOT full screen
   bool _finishing = false; // the screen is already closing
   bool _switchingCamera = false;
+  bool _liked = false;
   bool _allMuted = false; // the host muted all the guests on the stage
   bool _muteBusy = false;
   Timer? _statusTimer; // asks the server now and then: is my live still on?
@@ -645,9 +646,12 @@ class _HostLiveScreenState extends State<HostLiveScreen>
     if (person.id == _myId) {
       final id = _streamId;
       if (id != null) {
-        LiveStreamService.likeLiveStream(streamId: id).then((count) {
-          _set(() => _likeCount = count);
-        }).catchError((Object e) => _snack('Could not send your like.'));
+        final Future<void> request = _liked
+            ? ApiService.delete('/live/streams/$id/like').then((_) {})
+            : LiveStreamService.likeLiveStream(streamId: id)
+                .then((count) => _set(() => _likeCount = count));
+        _liked = !_liked;
+        request.catchError((Object e) => _snack('Could not update your like.'));
       }
       return;
     }

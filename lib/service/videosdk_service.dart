@@ -54,16 +54,23 @@ class VideoSdkService {
     await room.pubSub.publish('MIC', '$action:$toUserId');
   }
 
+  static Room? _micRoom; // subscribe only once for each room
+
   static Future<void> _listenMic(Room room, String? myName) async {
+    if (identical(_micRoom, room)) return;
+    _micRoom = room;
     try {
-      await (room as dynamic).pubSub.subscribe('MIC', (dynamic m) {
+      await room.pubSub.subscribe('MIC',
+          PubSubMessageListener(onMessageReceived: (message) {
+        final dynamic m = message;
         final parts = '${m.message}'.split(':');
         if (parts.length == 2 && parts[1] == myName && canPublish) {
           onMicRequest?.call('${m.senderName}', parts[0]);
         }
-      });
+      }));
     } catch (e) {
-      Diagnostics.log('VIDEO', 'mic requests unavailable: $e');
+      _micRoom = null;
+      onError?.call('Guest mute is unavailable: $e');
     }
   }
 
@@ -215,6 +222,7 @@ class VideoSdkService {
     _listenToRoom(room);
     _camOffByUser = false;
     _micOffByUser = false;
+    _frontCamera = true;
     room.on(Events.roomJoined, ([dynamic _]) => _listenMic(room, displayName));
 
     try {
@@ -480,80 +488,15 @@ class VideoSdkService {
   // Switches between the front and the back camera. Returns true when the
   // front camera is now in use. Throws a readable message when it cannot.
   static Future<bool> switchCamera() async {
-    _flipErrors.clear();
     final room = _checkCanPublish();
     if (!_isCameraOn) {
       throw Exception('Turn the camera on first.');
     }
-    // First choice: flip the live camera picture itself. It needs no camera
-    // list and does not restart the video, so it works where the list calls
-    // of some VideoSDK versions fail.
-    try {
-      return await _flipVideoTrack(room);
-    } catch (e) {
-      _flipErrors.add('direct flip: $e');
-      Diagnostics.log('CAMERA', 'direct flip not possible ($e), using the list');
-    }
-    try {
-      final cameras = await _listCameras(room);
-      _flipErrors.add('cameras found: ${cameras.length} ${cameras.map(_cameraLabel).toList()}');
-      if (cameras.length == 1) {
-        throw Exception('This phone has only one camera.');
-      }
-      // The list could not be read: flip the live picture directly.
-      if (cameras.isEmpty) return await _flipVideoTrack(room);
-
-      // The camera in use now (its id), so the other one is never "the same".
-      String? currentId;
-      try {
-        currentId = _cameraId((room as dynamic).selectedCam);
-      } catch (_) {}
-
-      final others = cameras.where((d) => _cameraId(d) != currentId).toList();
-      if (others.isEmpty) {
-        throw Exception('This phone has only one camera.');
-      }
-
-      // Prefer the camera that faces the other way (labels such as
-      // "facing front" / "facing back"); otherwise just take the next one.
-      final wantFront = !_frontCamera;
-      dynamic target;
-      for (final d in others) {
-        final label = _cameraLabel(d);
-        if (wantFront ? _looksFront(label) : _looksBack(label)) {
-          target = d;
-          break;
-        }
-      }
-      target ??= others.first;
-
-      Diagnostics.log('CAMERA',
-          'switchCamera -> ${_cameraLabel(target)} (id=${_cameraId(target)}, current=$currentId)');
-      try {
-        await (room as dynamic).changeCam(target);
-      } catch (e) {
-        // changeCam refused: flip the live picture directly instead.
-        _flipErrors.add('changeCam: ${e.runtimeType}: $e');
-        Diagnostics.log('CAMERA', 'changeCam failed ($e), trying the track');
-        return await _flipVideoTrack(room);
-      }
-
-      // What the person sees now. Labels decide when they are readable.
-      final label = _cameraLabel(target);
-      if (_looksFront(label)) {
-        _frontCamera = true;
-      } else if (_looksBack(label)) {
-        _frontCamera = false;
-      } else {
-        _frontCamera = wantFront;
-      }
-      onParticipantsChanged?.call();
-      return _frontCamera;
-    } catch (e, st) {
-      Diagnostics.log('CAMERA', 'switchCamera FAILED: $e\n$st');
-      _flipErrors.add('final: ${e.runtimeType}: $e\n${st.toString().split('\n').take(4).join('\n')}');
-      throw Exception('Could not switch the camera.\n\n${_flipErrors.join('\n\n')}');
-    }
+    // VideoSDK 5: with no device named, changeCam() moves to the next camera.
+    await room.changeCam();
+    _frontCamera = !_frontCamera;
+    onParticipantsChanged?.call();
+    return _frontCamera;
   }
 
   // The host muted (or unmuted) this person. While muted the microphone is
